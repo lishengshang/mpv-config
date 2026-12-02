@@ -24,11 +24,9 @@
 | NVIDIA RTX，想超分、补帧或降噪 | 安装 RTX 扩展，重开后从扩展菜单进入画质增强 | [GPU 快速上手](docs/gpu-setup.md) |
 | 视频没有字幕，想本地生成 | 安装 Whisper 后按 `Alt+f`。首次可选 CPU 或 NVIDIA CUDA | [AI 字幕](docs/ai-subtitles.md) |
 | 换电脑、移动播放器或补装组件 | Base 用 `first-setup.cmd` 检测旧版和选择扩展 | [组件安装与迁移](docs/config-checks.md#组件安装与迁移) |
-| 想调参、维护或参与开发 | 修改对应配置后运行 `tools/check-config.cmd`；测试在 `tools/tests/`，构建与发布在 `tools/release/` | [工具目录](docs/config-checks.md#工具目录)、[开发约束](AGENTS.md) |
+| 想调整或检查配置 | 修改后运行 `tools/check-config.cmd` 查看有问题的文件和行号 | [工具目录](docs/config-checks.md#工具目录) |
 
 `tools/` 顶层保留 Windows 操作入口，普通用户按需使用即可；子目录包含播放器会调用的辅助程序，请随配置一起保留。配置检查需要 Python 3.10+，优先使用 mpv 同级的便携 Python；检查通过不代表 GPU 或字幕已在你的电脑上验收。
-
-PS：自行编辑文本时使用 UTF-8、LF；脚本选项的注释单独占行，避免改变参数值。
 
 ### mpv 客户端
 
@@ -38,6 +36,8 @@ PS：自行编辑文本时使用 UTF-8、LF；脚本选项的注释单独占行�
 
 ### 脚本着色器说明
 
+以下菜单和键位适用于源码进阶配置。Base 用户可从右键菜单的「扩展」进入 Whisper 或 RTX。
+
 - **菜单与键位**：右键打开 uosc 主菜单，与底部菜单按钮共用入口；完整键位与菜单项见 [input.conf](input.conf)。
 - **GPU 增强**：菜单“画质增强 → 画面增强”（按需求分组，模型名在后一层）；安装、对比与恢复、限制见 [GPU 快速上手](docs/gpu-setup.md)，VS 预设及模型对应见 [vs/README.md](vs/README.md)。
 - **AI 字幕**：`Alt+f` 或菜单“字幕 → 下载／生成”，默认 Whisper，可选 Qwen；管理、重新生成、缓存与导出见 [AI 字幕](docs/ai-subtitles.md)。
@@ -45,11 +45,9 @@ PS：自行编辑文本时使用 UTF-8、LF；脚本选项的注释单独占行�
 - **维护与诊断**：菜单“工具与高级 → 维护”，提供脚本与着色器更新预览、组件诊断和播放采样；操作与结果解释见 [配置检查](docs/config-checks.md)。
 - **组件安装与迁移**：双击 `tools/components.cmd` 检查、从固定清单安装 VS/Whisper/Qwen，或修复搬家后的路径；[用法与限制](docs/config-checks.md#组件安装与迁移)。
 
-全局选项见 [mpv.conf](mpv.conf)，配置组见 [profiles.conf](profiles.conf)，脚本参数位于 [script-opts/](script-opts/)，着色器位于 [shaders/](shaders/)。[archive/](archive/) 为历史归档，不是默认启用区。
+全局选项见 [mpv.conf](mpv.conf)，配置组见 [profiles.conf](profiles.conf)，脚本参数位于 [script-opts/](script-opts/)，着色器位于 [shaders/](shaders/)。旧配置收录在仓库的[历史归档](https://github.com/lishengshang/mpv-config/tree/dev/archive)中。
 
-本仓库独立维护，不自动覆盖本地定制。GitHub 每周检查配置上游，有更新建立待人工审查的 PR，无更新不改分支或文件，见 [上游定期检查](docs/config-checks.md#上游定期检查)。本地 `upstream` 指向 `https://github.com/dyphire/mpv-config.git`；新克隆的副本需自行添加该远端。手动同步前先备份并确认工作区状态，使用 `git fetch upstream` 获取更新，在单独分支比较、合并并验证后再纳入日常配置。菜单内的脚本与着色器更新和仓库上游同步是两项独立操作。
-
-开发约束见 [AGENTS.md](AGENTS.md)，接手在途工作时再核对 [PROJECT_STATE.md](PROJECT_STATE.md)。
+仓库每周检查上游配置更新，再由维护者审查合并。手动同步见[上游定期检查](docs/config-checks.md#上游定期检查)。
 
 ### 预览
 
