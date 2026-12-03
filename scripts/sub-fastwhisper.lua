@@ -839,13 +839,23 @@ local function request_translation(subtitles, callback, batch)
                 '--write-out', '\nMPV_HTTP_STATUS:%{http_code}', o.api_url}}
     end
     msg.info('AI subtitle ' .. (batch.stage == 'calibration' and 'calibration' or 'translation') .. ' in progress')
-    local signal, token = nil, generation
-    signal = mp.command_native_async(command, function(ok, result)
+    local signal, token, revocation_retry = nil, generation, false
+    local function receive(ok, result)
+        local active = pending_jobs[signal]
         pending_jobs[signal] = nil
+        if not active or token ~= generation then cleanup(); return end
+        result = result or {}
+        if direct and is_windows and not revocation_retry and result.status == 35 and
+            (result.stderr or ''):find('CRYPT_E_REVOCATION_OFFLINE', 1, true) then
+            -- Use normal validation on the first request. Retry only an unavailable Windows CRL.
+            revocation_retry = true
+            table.insert(command.args, 3, '--ssl-revoke-best-effort')
+            signal = mp.command_native_async(command, receive)
+            pending_jobs[signal] = true
+            return
+        end
         local response_headers = not service and subtitle_cache.read(headers) or ''
         cleanup()
-        if token ~= generation then return end
-        result = result or {}
         local output = result.stdout or ''
         local status, retry
         if service then
@@ -883,7 +893,8 @@ local function request_translation(subtitles, callback, batch)
         end
         callback({status = status, text = type(text) == 'string' and text or nil,
             tokens = tonumber(usage) or 0, retry_after = retry_after, error = error_message})
-    end)
+    end
+    signal = mp.command_native_async(command, receive)
     pending_jobs[signal] = true
     return function() pending_jobs[signal] = nil; mp.abort_async_command(signal); cleanup() end
 end

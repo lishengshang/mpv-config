@@ -163,7 +163,15 @@ local function check_bilibili_translation(media)
     check(payload and payload.stream == false and payload.chat_template_kwargs.enable_thinking == false and
         content:find('1 | A first line.\n2 | Another speaker.', 1, true) and not content:find(time, 1, true),
         'public translation sends positional dialogue without time codes or calibration')
-    jobs[1].callback(true, {status=0, stdout=utils.format_json({choices={{message={content='1 | 第一行。\n2 | 第二行。'}}}})
+    local job = jobs[1]
+    if package.config:sub(1, 1) == '\\' then
+        check(not table.concat(request, ' '):find('--ssl-revoke-best-effort', 1, true), 'first request uses normal Windows validation')
+        job.callback(true, {status=35, stderr='curl: (35) schannel: CRYPT_E_REVOCATION_OFFLINE'})
+        job = jobs[2]
+        check(#jobs == 2 and table.concat(job.spec.args, ' '):find('--ssl-revoke-best-effort', 1, true),
+            'Windows can retry when the revocation server cannot be reached')
+    end
+    job.callback(true, {status=0, stdout=utils.format_json({choices={{message={content='1 | 第一行。\n2 | 第二行。'}}}})
         .. '\nMPV_HTTP_STATUS:200'})
     local result
     for _, command in ipairs(commands) do result = translation_track(command) or result end
