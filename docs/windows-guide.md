@@ -7,10 +7,10 @@
 ## 第一次启动
 
 1. 下载 `player-…-windows-x64.zip`，完整解压到自己可写的独立目录。升级时把新旧两个播放器分开存放，旧版进度和个人设置可稍后迁移。[Windows 发行下载](https://github.com/lishengshang/mpv-config/releases)
-2. 进入解压后的 `MPV` 文件夹，双击 `start-mpv.cmd`。也可以直接打开 `mpv.exe`。使用 VapourSynth（VS）时，从启动脚本进入，以便播放器定位已安装的运行时。
+2. 进入解压后的 `MPV` 文件夹，双击 `start-mpv.cmd`。启动命令窗口会随即关闭，只留下播放器。也可以直接打开 `mpv.exe`。使用 VapourSynth（VS）时，从启动脚本进入，以便播放器定位已安装的运行时。
 3. 将本地视频拖进窗口，或按 `o` 浏览文件。右键或点底部菜单按钮打开完整菜单。播放、切换音轨、加载已有字幕都可以直接使用。
 
-打开影片不会安装模型或插件。需要音频转字幕或 VS 画质增强时，自行准备相应组件，或双击 `MPV/first-setup.cmd` 选择 Whisper CPU、Whisper CUDA、NVIDIA RTX（VapourSynth）、Qwen 或 SenseVoice。只想搬回以前的进度和字幕，可单选迁移资料。安装完所选组件后，关闭播放器，用 `start-mpv.cmd` 重开。
+打开影片不会安装模型或插件。需要音频转字幕或 VS 画质增强时，双击 `MPV/first-setup.cmd` 打开首次设置，选择需要的组件并点「安装」。窗口会显示任务状态和详情。安装完成后，用 `start-mpv.cmd` 重开播放器。只想带回旧版进度和字幕，可选「迁移旧版资料」。
 
 ## 日常播放
 
@@ -58,7 +58,7 @@
 | 动作不流畅 | 安装匹配的 VS 运行时、插件及模型后，从「动作更流畅…」选 RIFE。首次使用 TensorRT 可能需要构建引擎，可在准备期间取消 |
 | 暗部、天空渐变有色带 | 在「画面增强…」切换「去色带」，同一片段对比。该开关可以独立于其他增强使用 |
 
-发布包已包含 VS 预设。NVIDIA RTX 用户可双击 `first-setup.cmd`，选第 3 项安装匹配的 Python、VapourSynth、插件和本项目预设所用模型。初次下载约 **2.71 GiB**，安装文件约 **4.40 GiB**，保留下载缓存约占 **7.11 GiB**，解包和 TensorRT 引擎还会使用额外空间。安装完成后用 `start-mpv.cmd` 重启。
+发布包已包含 VS 预设。NVIDIA RTX 用户可双击 `first-setup.cmd`，选「画质增强 · NVIDIA RTX」安装匹配的 Python、VapourSynth、插件和本项目预设所用模型。初次下载约 **2.71 GiB**，安装文件约 **4.40 GiB**，保留下载缓存约占 **7.11 GiB**，解包和 TensorRT 引擎还会使用额外空间。安装完成后用 `start-mpv.cmd` 重启。
 
 AMD 或 Intel 用户可以直接使用随包提供的 ArtCNN 着色器。要试带 `_DML` 后缀的预设，需自行准备支持 DirectML 的 VapourSynth 插件和匹配模型。已有完整的上游 `vsNV` 运行时时，可用 `portable_config/tools/install-vs-runtime.cmd` 导入。手动添加的模型放到 `mpv.exe` 同级的 `vs-plugins/models/`，子目录以模型表为准。[上游运行时](https://github.com/hooke007/mpv_PlayKit/releases/tag/20260510) · [模型文件与预设对应](../vs/README.md#模型对应)
 
@@ -73,7 +73,7 @@ AMD 或 Intel 用户可以直接使用随包提供的 ArtCNN 着色器。要试�
 | 截图 | `portable_config/files/screen/` |
 
 1. 将新版完整解压到新目录，保留旧播放器。如果有重要字幕，可先到旧版导出 SRT，或备份旧字幕目录。使用自定义字幕目录时，另行保留该目录。
-2. 从新版启动 `first-setup.cmd`，选 `6  Migrate personal files from an older player`，指向包含旧 `mpv.exe` 的目录，输入 `y` 确认要复制的资料。迁移器会识别旧版的 `state/watch_later/`、`files/subtitles/` 和 `files/screenshots/`，分别复制到上表对应位置，遇到已有的同名文件会保留新版文件。若选择保留旧 `local.conf`，可从新版 `portable_config/state/local-before-migration.conf` 挑选仍适用的设置，核对运行时和模型路径后合入新版 `local.conf`。
+2. 从新版启动 `first-setup.cmd`，选「迁移旧版资料」。点「浏览…」选中旧版的 `mpv.exe`，勾选要复制的资料，再点「迁移」。迁移器会识别旧版的 `state/watch_later/`、`files/subtitles/` 和 `files/screenshots/`，分别复制到上表对应位置，遇到已有的同名文件会保留新版文件。若选择保留旧 `local.conf`，可从新版 `portable_config/state/local-before-migration.conf` 挑选仍适用的设置，核对运行时和模型路径后合入新版 `local.conf`。
 3. 用新版打开以前看过的文件，核对进度和字幕。自动复用依赖媒体位置、音轨和识别方案。找不到旧结果时，从保存的字幕目录找到原文 SRT，用「字幕 → 加载外部字幕…」打开即可。
 
 ## 常见问题

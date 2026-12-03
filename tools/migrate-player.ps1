@@ -1,5 +1,8 @@
-# Read data from an older player. Each group requires an explicit yes.
-if (!$From) { $From = (Read-Host 'Folder of the old player containing mpv.exe').Trim('"') }
+# Read data from an older player. Each group must be selected or confirmed.
+if (!$From) {
+    if ($MigrationSelection) { throw 'Specify the old player folder with -From.' }
+    $From = (Read-Host 'Folder of the old player containing mpv.exe').Trim('"')
+}
 $old = (Resolve-Path -LiteralPath $From).Path.TrimEnd('\')
 if ($old -ieq $player -or $old.StartsWith($player + '\', [StringComparison]::OrdinalIgnoreCase) -or
     $player.StartsWith($old + '\', [StringComparison]::OrdinalIgnoreCase)) {
@@ -66,8 +69,10 @@ Write-Host "  Qwen: $foundQwen; SenseVoice: $foundSenseVoice"
 Write-Host "  Playback progress: $foundProgress; Subtitle cache: $foundSubtitles; Personal files: $foundFiles"
 Write-Host "  Private config: $foundLocal"
 $copyData = ($foundProgress -or $foundSubtitles -or $foundFiles) -and
-    (Confirm-Migration 'Copy playback progress, subtitles and personal files')
-$copyLocal = $foundLocal -and (Confirm-Migration 'Save a private copy of old local.conf for review')
+    ($MigrationSelection -in 'PersonalFiles','All' -or
+        (!$MigrationSelection -and (Confirm-Migration 'Copy playback progress, subtitles and personal files')))
+$copyLocal = $foundLocal -and ($MigrationSelection -in 'PrivateConfig','All' -or
+    (!$MigrationSelection -and (Confirm-Migration 'Save a private copy of old local.conf for review')))
 if ($copyData) {
     foreach ($directory in $progress) { Copy-UserFiles $directory (Join-Path $config 'cache\watch_later') }
     Copy-UserFiles $oldSubtitles (Join-Path $config 'cache\ai-subtitles') -Subtitles
@@ -78,8 +83,15 @@ if ($copyLocal) {
     $saved = Join-Path $config 'state\local-before-migration.conf'
     Assert-LocalPath $saved
     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($saved)) | Out-Null
-    if (!(Test-Path -LiteralPath $saved)) { [IO.File]::Copy($oldLocal, $saved) }
-    Write-Host 'Private settings saved for review in state\local-before-migration.conf.'
+    if (Test-Path -LiteralPath $saved) {
+        Write-Host 'Kept the existing private settings copy in state\local-before-migration.conf.'
+    } else {
+        [IO.File]::Copy($oldLocal, $saved)
+        Write-Host 'Private settings saved for review in state\local-before-migration.conf.'
+    }
+}
+if ($MigrationSelection -and !$copyData -and !$copyLocal) {
+    Write-Host 'No files from the selected groups were found in the old player.'
 }
 if ($foundWhisper -or $foundRtx -or $foundQwen -or $foundSenseVoice) {
     Write-Host 'To install a dependency, choose it in first-setup.cmd. To reuse verified downloads, run:'

@@ -5,10 +5,13 @@ param(
     [ValidateSet('cpu','cuda')][string]$Device = 'cpu',
     [ValidateSet('huggingface','modelscope')][string]$ModelSource = 'huggingface',
     [string]$DownloadDirectory = '',
-    [string]$From = ''
+    [string]$From = '',
+    [ValidateSet('PersonalFiles','PrivateConfig','All')][string]$MigrationSelection,
+    [switch]$WindowOutput
 )
 
 $ErrorActionPreference = 'Stop'
+if ($WindowOutput) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 $config = Split-Path $PSScriptRoot -Parent
 $player = Split-Path $config -Parent
 if (!(Test-Path -LiteralPath (Join-Path $player 'mpv.exe') -PathType Leaf)) {
@@ -92,7 +95,8 @@ function Get-Asset($Asset, [string]$Destination) {
         Copy-Item -LiteralPath $original -Destination $partial -Force
     } else {
         Write-Host "Downloading $($Asset.name) ..."
-        & "$env:SystemRoot\System32\curl.exe" --fail --location --retry 2 --continue-at - --connect-timeout 20 --speed-time 90 --speed-limit 4096 --proto '=https' --proto-redir '=https' --output $partial $Asset.url
+        $display = if ($WindowOutput) { @('--silent', '--show-error') } else { @() }
+        & "$env:SystemRoot\System32\curl.exe" @display --fail --location --retry 2 --continue-at - --connect-timeout 20 --speed-time 90 --speed-limit 4096 --proto '=https' --proto-redir '=https' --output $partial $Asset.url
         if ($LASTEXITCODE) {
             throw "Download failed: $($Asset.name). Run setup again to retry."
         }
