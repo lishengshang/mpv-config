@@ -141,6 +141,38 @@ local function complete(data, status)
     check(cache.write(file, data), 'fixture output writable')
     job.callback(true, {status = status or 0, stderr = ''})
 end
+local function check_bilibili_translation(media)
+    local source = path('public-translation-fixture.srt')
+    local time = '00:00:00,000 --> 00:00:02,000'
+    local subtitle = '1\n' .. time .. '\nA first line.\n\n2\n' .. time .. '\nAnother speaker.\n\n'
+    check(cache.write(source, subtitle), 'write the public translation fixture')
+    boot(media)
+    state.sid, state.sub = '1', {external=true, ['external-filename']=source}
+    handlers['sub-fastwhisper-manager']()
+    check(#jobs == 0, 'loading an external SRT and opening its menu do not send text')
+    handlers['sub-translate'](); advance()
+    local request = jobs[1] and jobs[1].spec.args
+    check(#jobs == 1 and request and request[#request] == 'https://index-translate.bilibili.com/v1/chat/completions',
+        'manual translation without a custom key calls the public endpoint directly')
+    local payload
+    for index, argument in ipairs(request) do
+        if argument == '--data-binary' then payload = utils.parse_json(cache.read(request[index + 1]:sub(2))) end
+        check(not argument:find('Authorization', 1, true), 'public translation sends no authorization header')
+    end
+    local content = payload and payload.messages[1].content or ''
+    check(payload and payload.stream == false and payload.chat_template_kwargs.enable_thinking == false and
+        content:find('1 | A first line.\n2 | Another speaker.', 1, true) and not content:find(time, 1, true),
+        'public translation sends positional dialogue without time codes or calibration')
+    jobs[1].callback(true, {status=0, stdout=utils.format_json({choices={{message={content='1 | 第一行。\n2 | 第二行。'}}}})
+        .. '\nMPV_HTTP_STATUS:200'})
+    local result
+    for _, command in ipairs(commands) do result = translation_track(command) or result end
+    local translated = result and cache.read(result) or ''
+    check(translated == '1\n' .. time .. '\n第一行。\n\n2\n' .. time .. '\n第二行。\n\n',
+        'same-time cues retain order and distinct translations')
+    check(cache.read(source) == subtitle, 'public translation preserves the original external SRT')
+    hooks.on_unload()
+end
 local function suite()
     check(not cache.valid_generated_srt('1\n00:00:01,000 --> 00:00:01,000\n…\n\n', 3), 'zero-duration batch artifacts are rejected')
     local overlap = '1\n00:00:00,000 --> 00:00:02,000\nFirst\n\n2\n00:00:01,000 --> 00:00:03,000\nSecond\n\n'
@@ -150,6 +182,7 @@ local function suite()
     check(not cache.valid_srt(good .. '2\ninvalid\n\n'), 'malformed later block rejected')
     local ext = utils.file_info(path('A/clip.mkv')) and '.mkv' or '.wav'
     local a, b = path('A/clip' .. ext), path('B/clip' .. ext)
+    check_bilibili_translation(a)
     boot(a)
     handlers['sub-fastwhisper']()
     check(#jobs == 1 and output(jobs[1]):gsub('\\', '/'):find('/results/', 1, true),

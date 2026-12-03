@@ -67,9 +67,9 @@ function M.parse(data)
     local cues = {}
     for block in (data:gsub('\r\n', '\n'):gsub('^\239\187\191', '') .. '\n\n'):gmatch('(.-)\n%s*\n') do
         if block:match('%S') then
-            local start, finish, text = block:match('^%s*%d+\n([^\n]+)%s+%-%->%s+([^\n]+)\n(.+)$')
-            if not start or not start:match('^%d%d:%d%d:%d%d,%d%d%d$') or
-                not finish:match('^%d%d:%d%d:%d%d,%d%d%d$') or seconds(start) >= seconds(finish) then return nil end
+            local start, finish, text = block:match(
+                '^%s*%d+\n(%d%d:%d%d:%d%d,%d%d%d)%s+%-%->%s+(%d%d:%d%d:%d%d,%d%d%d)[^\n]*\n(.+)$')
+            if not start or seconds(start) >= seconds(finish) then return nil end
             cues[#cues + 1] = {key = start .. ' --> ' .. finish, start = seconds(start), finish = seconds(finish), text = trim(text)}
         end
     end
@@ -88,7 +88,9 @@ function M.render(original, translated, options)
     local source, translation = M.parse(original), translated and M.parse(translated)
     if not source or (translated and not translation) then return nil, 'Invalid subtitle data' end
     local lookup = {}
-    for _, cue in ipairs(translation or {}) do lookup[cue.key] = cue.text end
+    if not options.ordered_translation then
+        for _, cue in ipairs(translation or {}) do lookup[cue.key] = cue.text end
+    end
     local scale = math.max(0.2, math.min(2, tonumber(options.scale) or 0.8))
     local maximum = math.max(16, math.min(100, tonumber(options.line_width) or 56))
     local rows = math.max(2, math.min(4, math.floor(tonumber(options.max_lines) or 2)))
@@ -102,8 +104,12 @@ function M.render(original, translated, options)
         string.format('Style: Default,%s,%.2f,&H00FFFFFF,&H00FFFFFF,&H00000000,&H50000000,0,0,0,0,100,100,0,0,1,2,1,2,80,80,30,1', font, primary),
         '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'}
     local events = {}
-    for _, cue in ipairs(source) do
+    for index, cue in ipairs(source) do
         local target = lookup[cue.key]
+        if options.ordered_translation then
+            local translated_cue = translation and translation[index]
+            target = translated_cue and translated_cue.key == cue.key and translated_cue.text
+        end
         local source_parts = split(cue.text, maximum)
         local target_parts = target and split(target, maximum) or {}
         local count = math.max(#source_parts, #target_parts, math.ceil((cue.finish - cue.start) / duration))

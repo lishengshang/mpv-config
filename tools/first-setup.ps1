@@ -1,18 +1,16 @@
 # Windows PowerShell 5.1 and later. Keep launcher and scripts in the release layout.
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu','PlanWhisper','Whisper','VapourSynth','Qwen','SenseVoice','Enable','Disable','Rollback','Migrate')][string]$Action = 'Menu',
+    [ValidateSet('Menu','PlanWhisper','Whisper','VapourSynth','Qwen','SenseVoice','Migrate')][string]$Action = 'Menu',
     [ValidateSet('cpu','cuda')][string]$Device = 'cpu',
     [ValidateSet('huggingface','modelscope')][string]$ModelSource = 'huggingface',
     [string]$DownloadDirectory = '',
-    [ValidateSet('whisper','rtx')][string]$Feature = 'whisper',
     [string]$From = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $config = Split-Path $PSScriptRoot -Parent
 $player = Split-Path $config -Parent
-$baseLayout = Test-Path -LiteralPath (Join-Path $player 'start-mpv.cmd') -PathType Leaf
 if (!(Test-Path -LiteralPath (Join-Path $player 'mpv.exe') -PathType Leaf)) {
     throw 'Put portable_config next to mpv.exe before running setup.'
 }
@@ -20,25 +18,18 @@ if ($Action -eq 'Menu') {
     Write-Host '1  Whisper subtitles (CPU fallback)'
     Write-Host '2  Whisper subtitles (NVIDIA CUDA, recommended on compatible NVIDIA GPUs)'
     Write-Host '3  NVIDIA RTX (VapourSynth)'
-    if ($baseLayout) {
-        Write-Host '4  Change extension state'
-        Write-Host '5  Migrate from an older player'
-    } else {
-        Write-Host '4  Qwen AI subtitles (NVIDIA CUDA)'
-        Write-Host '5  SenseVoice AI subtitles (NVIDIA CUDA)'
-    }
+    Write-Host '4  Qwen AI subtitles (NVIDIA CUDA)'
+    Write-Host '5  SenseVoice AI subtitles (NVIDIA CUDA)'
+    Write-Host '6  Migrate personal files from an older player'
     Write-Host '0  Exit'
     $choice = Read-Host 'Choose a component'
     switch ($choice) {
         '1' { $Action = 'Whisper'; $Device = 'cpu' }
         '2' { $Action = 'Whisper'; $Device = 'cuda' }
         '3' { $Action = 'VapourSynth' }
-        '4' {
-            if (!$baseLayout) { $Action = 'Qwen'; break }
-            $Feature = Read-Host 'Extension (whisper or rtx)'
-            $Action = Read-Host 'Action (Enable, Disable, Rollback)'
-        }
-        '5' { $Action = $(if ($baseLayout) { 'Migrate' } else { 'SenseVoice' }) }
+        '4' { $Action = 'Qwen' }
+        '5' { $Action = 'SenseVoice' }
+        '6' { $Action = 'Migrate' }
         '0' { return }
         default { throw 'Invalid selection.' }
     }
@@ -56,12 +47,6 @@ function Assert-LocalPath([string]$Path) {
         $cursor = Split-Path $cursor -Parent
     }
 }
-
-if ($Action -notin @('Menu','PlanWhisper','Whisper','VapourSynth','Qwen','SenseVoice','Enable','Disable','Rollback','Migrate') -or
-    $Feature -notin @('whisper','rtx')) { throw 'Invalid setup selection.' }
-
-$baseStateScript = Join-Path $PSScriptRoot 'base-state.ps1'
-if ($baseLayout) { . $baseStateScript }
 
 function Get-Sha256([string]$Path) {
     $inputFile = [IO.File]::OpenRead($Path)
@@ -197,9 +182,9 @@ function Install-VapourSynth($Sources) {
     Assert-LocalPath $receiptPath
     if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
         $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($baseLayout -and ($receipt.version -ne $Sources.vapoursynth_version -or
-                $receipt.archive_sha256 -ne $Sources.vapoursynth_archive_sha256)) {
-            throw 'A different VS version is installed. Install the version from this package in a new Base folder.'
+        if ($receipt.version -ne $Sources.vapoursynth_version -or
+                $receipt.archive_sha256 -ne $Sources.vapoursynth_archive_sha256) {
+            throw 'A different VS version is installed. Use a separate player folder to install this version.'
         }
     }
     if ($modelsReady -and $receipt) {
@@ -327,6 +312,13 @@ function Update-PrivateSettings([Collections.IDictionary]$Settings) {
     $text = if (Test-Path -LiteralPath $localPath) {
         [IO.File]::ReadAllText($localPath, [Text.Encoding]::UTF8)
     } else { '' }
+    # Install paths belong to the global settings. Keep any named profiles intact.
+    $profiles = ''
+    $firstProfile = [regex]::Match($text, '(?m)^[ \t]*\[')
+    if ($firstProfile.Success) {
+        $profiles = $text.Substring($firstProfile.Index)
+        $text = $text.Substring(0, $firstProfile.Index)
+    }
     foreach ($key in $settings.Keys) {
         $pattern = '(?m)^[ \t]*script-opts-append[ \t]*=[ \t]*' + [regex]::Escape($key) + '=[^\r\n]*(?:\r?\n|$)'
         $text = [regex]::Replace($text, $pattern, '')
@@ -336,6 +328,7 @@ function Update-PrivateSettings([Collections.IDictionary]$Settings) {
         if ($text) { $text += [Environment]::NewLine }
         $text += "script-opts-append=$key=$($settings[$key])"
     }
+    if ($profiles) { $text += [Environment]::NewLine + $profiles }
     $backup = Join-Path $cache ('local.conf.' + [guid]::NewGuid().ToString('N') + '.bak')
     Save-SetupConfig $localPath $text $backup
 }
@@ -368,8 +361,7 @@ $cache = Join-Path $config 'cache\first-setup'
 $download = Join-Path $cache 'downloads'
 $components = Join-Path $player 'components'
 if ($Action -eq 'Migrate') {
-    if (!$baseLayout) { throw 'This action requires a Base player package.' }
-    . (Join-Path $PSScriptRoot 'migrate-base.ps1')
+    . (Join-Path $PSScriptRoot 'migrate-player.ps1')
     return
 }
 $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'first-setup-sources.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -388,24 +380,12 @@ Assert-LocalPath $lockFile
 $lock = [IO.File]::Open($lockFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 $stage = $null
 try {
-    if ($Action -in @('Enable','Disable','Rollback')) {
-        if (!$baseLayout) { throw 'This action requires a Base player package.' }
-        Change-FeatureState $Feature $Action
-        Write-Host 'Saved. Reopen the player to apply changes.'
-        return
-    }
     if ($Action -eq 'VapourSynth') {
         Install-VapourSynth $catalog
-        if ($baseLayout) {
-            Set-FeatureConfig 'rtx' ([ordered]@{'gpu-effects-runtime_path' = '~~/../'})
-            Write-Host 'Reopen with start-mpv.cmd.'
-        } else {
-            Write-Host 'Start with mpv-components.cmd.'
-        }
+        Write-Host 'Reopen the player with start-mpv.cmd.'
         return
     }
     if ($Action -in @('Qwen','SenseVoice')) {
-        if ($baseLayout) { throw 'Use an older full config for these backends until their Base integration is available.' }
         Install-ExtraAsr $Action $catalog.uv
         return
     }
@@ -465,17 +445,10 @@ try {
         'sub_fastwhisper-fast_whisper_path' = "$prefix/faster-whisper-xxl.exe"
         'sub_fastwhisper-ffmpeg_path' = "$prefix/ffmpeg.exe"
         'sub_fastwhisper-whisper_model_dir' = "$prefix/_models"
-        'sub_fastwhisper-model' = 'large-v3-turbo'
         'sub_fastwhisper-device' = $Device
         'sub_fastwhisper-compute_type' = $(if ($Device -eq 'cuda') { 'float16' } else { 'int8' })
     }
-    if ($baseLayout) {
-        $settings['sub_fastwhisper-output_path'] = '~~/files/subtitles'
-        $settings['sub_fastwhisper-auto_translate'] = 'no'
-        Set-FeatureConfig 'whisper' $settings
-    } else {
-        Update-PrivateSettings $settings
-    }
+    Update-PrivateSettings $settings
     Write-Host 'Whisper installed. Open a video in mpv and press Alt+f.'
 } finally {
     try {

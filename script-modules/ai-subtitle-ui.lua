@@ -25,7 +25,8 @@ function M.new(host, refresh)
         local phase = task(view)
         if phase then
             local title = phase == 'recognition' and '正在本地识别' or
-                (phase == 'calibration' and '正在全文校准' or '正在翻译')
+                (view.direct_translation and '正在使用哔哩哔哩翻译' or
+                    (phase == 'calibration' and '正在全文校准' or '正在翻译'))
             if report and phase ~= 'recognition' then
                 if report.state == 'retrying' then title = title .. ' · 接口重试等待中'
                 elseif report.state == 'waiting' then title = title .. ' · 等待下一次请求' end
@@ -34,7 +35,9 @@ function M.new(host, refresh)
             return title .. ' · 已用时 ' .. elapsed(host.get_time() - (self.started or host.get_time()))
         end
         if report and report.state == 'budget' then return '已暂停：本次请求额度已用完' end
-        if report and report.state == 'failed' then return '校准／翻译未完成，原文已保留' end
+        if report and report.state == 'failed' then
+            return view.direct_translation and '翻译未完成，原文已保留' or '校准／翻译未完成，原文已保留'
+        end
         if view.recognition_error then return '本地识别未完成，可重试或查看详情' end
         if self.message then return self.message end
         if report and report.state == 'completed' then return '双语字幕已就绪' end
@@ -93,6 +96,11 @@ function M.new(host, refresh)
         page = page or 'main'
         local view, report = self.view, self.view.translation
         local busy = task(view) ~= nil
+        local direct = view.direct_translation
+        local available = direct or view.api
+        local can_configure = not busy and not (report and report.state == 'budget')
+        local source_hint = '请先生成或选择 SRT 字幕'
+        local service_hint = direct and '将字幕文本发送到哔哩哔哩，无需 API Key' or '使用已配置的 API 服务'
         local items = {text(self.summary())}
         local function add(...) items[#items + 1] = action(...) end
         local target = view.target == 'Chinese' and '中文' or (view.target == 'English' and '英语' or view.target or '中文')
@@ -102,12 +110,18 @@ function M.new(host, refresh)
                 busy and '请先取消当前任务' or nil)
             add('language', '原声语言：' .. (view.language or '自动检测') .. '…', 'sub-fastwhisper-language-menu', not busy,
                 busy and '请先取消当前任务' or '自动检测或指定中／英／日等语种')
-            if view.api_dialog then
-                add('api', '翻译服务…', 'sub-fastwhisper-api-settings', not busy and not (report and report.state == 'budget'),
-                    view.api and '已配置' or '粘贴 API Key 并测试')
+            if view.can_select_translation_provider then
+                add('provider', '翻译服务：' .. (direct and '哔哩哔哩' or '自定义'), 'sub-fastwhisper-translation-provider',
+                    can_configure, can_configure and '切换翻译服务' or '请先结束当前任务')
             end
-            add('auto', '自动翻译：' .. (view.auto_translate == 'foreign' and '日语等语种' or '关闭'),
-                'sub-fastwhisper-auto-translate-toggle', true, '中文、英语不自动翻译；仅影响后续任务')
+            if view.api_dialog then
+                add('api', '自定义翻译服务…', 'sub-fastwhisper-api-settings', can_configure,
+                    (view.can_select_translation_provider or (not direct and view.api)) and '已配置' or '设置 API 端点与密钥')
+            end
+            if not direct then
+                add('auto', '自动翻译：' .. (view.auto_translate == 'foreign' and '日语等语种' or '关闭'),
+                    'sub-fastwhisper-auto-translate-toggle', true, '中文、英语不自动翻译；仅影响后续任务')
+            end
             add('regenerate', '重新生成原文字幕', 'sub-fastwhisper-regenerate', view.media and not busy,
                 busy and '请先取消当前任务' or '重新识别，成功前保留旧字幕')
             add('folder', '打开字幕文件夹', 'sub-fastwhisper-open-cache')
@@ -115,20 +129,24 @@ function M.new(host, refresh)
         elseif page == 'details' then
             add('back', '返回 AI 字幕', 'sub-fastwhisper-manager')
             items[#items + 1] = text('本地识别：' .. (view.backend or 'Whisper'))
+            if direct then items[#items + 1] = text('翻译服务：哔哩哔哩') end
             if report then
                 items[#items + 1] = text(report.message or '')
-                items[#items + 1] = text(string.format('API 请求：%d 次 · 输入：%d 字符 · %d tokens',
-                    report.requests or 0, report.input_chars or 0, report.tokens or 0))
+                local usage = string.format('API 请求：%d 次 · 输入：%d 字符', report.requests or 0, report.input_chars or 0)
+                if not direct then usage = usage .. string.format(' · %d tokens', report.tokens or 0) end
+                items[#items + 1] = text(usage)
                 items[#items + 1] = text('本次请求额度：' .. tostring(report.request_limit or view.max_requests or 20) .. ' 次')
             elseif view.recognition_error then items[#items + 1] = text(view.recognition_error)
-            else items[#items + 1] = text('当前没有校准或翻译任务') end
-            items[#items + 1] = text('原文保留；tokens 为接口返回用量，不等于账单金额。')
+            else items[#items + 1] = text(direct and '当前没有翻译任务' or '当前没有校准或翻译任务') end
+            if not direct then items[#items + 1] = text('原文保留；tokens 为接口返回用量，不等于账单金额。') end
         elseif page == 'export' then
             add('back', '返回 AI 字幕', 'sub-fastwhisper-manager')
             for _, item in ipairs({{'original','原文字幕',view.has_source}, {'calibrated','校准后原文',view.calibrated},
                 {'translated',target .. '译文',view.translated}}) do
-                add(item[1], '导出' .. item[2] .. '…', 'sub-fastwhisper-export-select', item[3] == true,
-                    item[3] and '选择保存位置' or '尚未完成', item[1])
+                if item[1] ~= 'calibrated' or not direct then
+                    add(item[1], '导出' .. item[2] .. '…', 'sub-fastwhisper-export-select', item[3] == true,
+                        item[3] and '选择保存位置' or '尚未完成', item[1])
+                end
             end
         else
             if report and report.state == 'budget' then
@@ -141,29 +159,30 @@ function M.new(host, refresh)
                         view.existing_subtitles and '当前已有字幕轨，可先选择使用' or '选择、加载本地字幕或搜索下载')
                 end
                 if report and report.state == 'failed' then
-                    add('retry', '重试校准／翻译', 'sub-fastwhisper-translate-resume', true, '使用 API；已完成部分不会重复请求')
+                    add('retry', direct and '重试翻译' or '重试校准／翻译', 'sub-fastwhisper-translate-resume', true, service_hint)
                 end
                 add('generate', view.has_source and '加载原文字幕' or '生成字幕',
                     view.has_source and 'sub-fastwhisper-load-original' or 'sub-fastwhisper', view.media,
                     view.has_source and '直接加载，不调用 API' or
-                        (view.api and view.auto_translate == 'foreign' and '本地识别；其他语种按设置使用 API' or '本地识别'))
+                        (not direct and view.api and view.auto_translate == 'foreign' and '本地识别；其他语种按设置使用 API' or '本地识别'))
                 if not (report and report.state == 'failed') then
-                    add('translate', view.translated and '加载双语字幕' or ('校准并翻译为' .. target),
+                    add('translate', view.translated and '加载双语字幕' or ((direct and '翻译为' or '校准并翻译为') .. target),
                         view.translated and 'sub-fastwhisper-load-bilingual' or 'sub-fastwhisper-translate-resume',
-                        view.has_source and (view.translated or view.api), view.translated and '直接加载，不调用 API' or
-                        (not view.has_source and '请先生成或选择 SRT 字幕' or (not view.api and '尚未配置翻译服务' or '使用 API')))
+                        view.has_source and (view.translated or available), view.translated and '直接加载，不调用 API' or
+                        (not view.has_source and source_hint or (not available and '尚未配置翻译服务' or service_hint)))
                 end
-                if view.api_dialog and not view.api and view.has_source then
-                    add('api', '设置翻译服务…', 'sub-fastwhisper-api-settings', true, '粘贴 API Key 并测试')
+                if view.api_dialog and not available and view.has_source then
+                    add('api', '自定义翻译服务…', 'sub-fastwhisper-api-settings', true, '设置 API 端点与密钥')
                 end
-                add('export', '导出字幕…', 'sub-fastwhisper-export-menu', view.has_source, not view.has_source and '请先生成字幕' or nil)
+                add('export', '导出字幕…', 'sub-fastwhisper-export-menu', view.has_source, not view.has_source and source_hint or nil)
             end
             add('details', '任务详情…', 'sub-fastwhisper-details')
             add('settings', '更多设置…', 'sub-fastwhisper-settings')
         end
         return {type = page == 'main' and 'ai-subtitle-manager' or ('ai-subtitle-' .. page),
-            title = ({main='AI 字幕',settings='AI 字幕设置',details='AI 字幕任务详情',export='导出字幕'})[page],
-            keep_open = true, items = items, footnote = page == 'export' and 'AI 校准稿可能误改，请结合音频核对；原文始终保留。' or
+            title = ({main='AI 字幕与翻译',settings='AI 字幕设置',details='AI 字幕任务详情',export='导出字幕'})[page],
+            keep_open = true, items = items, footnote = direct and '手动翻译会将字幕文本发送到哔哩哔哩，无需 API Key。原文保留在本地。' or
+                page == 'export' and 'AI 校准稿可能误改，请结合音频核对；原文始终保留。' or
                 '校准／翻译会把字幕文本发送到已配置的 API 服务；本地识别不上传音频。'}
     end
     return self

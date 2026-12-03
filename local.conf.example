@@ -15,14 +15,15 @@
 
 # faster-whisper 可执行文件，sub-fastwhisper.lua 的 AI 字幕后端。
 # 下载:https://github.com/Purfview/whisper-standalone-win/releases （用 Faster-Whisper-XXL_r245.4_windows.7z，
-# 约 1.4GB，解压后约 2.5GB；首次运行还会下载 Whisper 模型约 1.6GB。最新的 XXL Pro r3.256.1 是收费闭源版，别用）
+# 模型与程序分别准备，目录布局见 docs/windows-guide.md）
 #script-opts-append=sub_fastwhisper-fast_whisper_path=C:\path\to\faster-whisper-xxl.exe
 # 组件部署工具会设置离线模型目录，避免迁移后重新下载模型。
 #script-opts-append=sub_fastwhisper-whisper_model_dir=C:/path/to/whisper/_models
 
-# 可选字幕翻译：兼容 Chat Completions 的接口，curl 需支持 --fail-with-body。
-# 配置 key 后，仅日语及其他非中文/英语的明确语种自动全文校准再翻译；中文/英语需手动触发。
-# 不配置 key 时仅生成原文字幕；自动规则可在 script-opts/sub_fastwhisper.conf 中关闭。
+# 已配置自定义接口时优先使用它；其他情况可手动使用哔哩哔哩。
+# 可用下一行固定选择哔哩哔哩，或填写 custom 固定使用自定义接口。
+#script-opts-append=sub_fastwhisper-translation_provider=bilibili
+# 自定义 Chat Completions 接口及私有密钥
 #script-opts-append=sub_fastwhisper-api_url=https://your-provider.example/v1/chat/completions
 #script-opts-append=sub_fastwhisper-api_mode=your-model
 #script-opts-append=sub_fastwhisper-api_key=your-private-key

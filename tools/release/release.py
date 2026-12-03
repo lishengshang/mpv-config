@@ -26,7 +26,11 @@ CONFIG_FILES = {'mpv.conf', 'profiles.conf', 'input.conf', 'inputevent_key.conf'
 CONFIG_DIRS = {'fonts', 'icc', 'osc-style', 'script-modules', 'script-opts',
                'scripts', 'shaders', 'vs', 'tools', 'docs', 'release'}
 PRIVATE_DIRS = {'.git', 'cache', 'files', 'state', 'playlists', '__pycache__', '.venv'}
-BASE_DATA_DIRS = ('state/watch_later', 'files/screenshots', 'files/subtitles')
+DATA_DIRS = ('files', 'cache', 'state', 'playlists', 'cache/watch_later',
+             'cache/ai-subtitles', 'files/screen')
+RELEASE_DEFAULTS = (b'# Portable release defaults; personal settings may override these.\n'
+                    b'script-opts-append=webui-disable=yes\n'
+                    b'ytdl-raw-options-remove=cookies-from-browser\n')
 
 
 def dump(path, value):
@@ -109,7 +113,7 @@ def plan_release(args):
     existing = api(f'repos/{settings["repository"]}/releases/tags/{project_tag}', missing_ok=True)
     commit = resolve_commit(repo, tag)
     source = run(['git', '-C', ROOT, 'rev-parse', 'HEAD']).strip()
-    plan = dict(schema=1, repository=settings['repository'], tag=project_tag,
+    plan = dict(schema=1, layout='full', repository=settings['repository'], tag=project_tag,
                 mpv_tag=tag, mpv_commit=commit, config_commit=source,
                 upstream_url=release['html_url'], build=settings,
                 needed=existing is None or existing.get('draft', False), channel='prerelease',
@@ -126,6 +130,8 @@ def load_plan(path):
     plan = json.loads(Path(path).read_text(encoding='utf-8'))
     if plan['schema'] != 1 or plan['channel'] != 'prerelease' or not STABLE_TAG.fullmatch(plan['mpv_tag']):
         raise ValueError('Invalid prerelease plan')
+    if plan.get('layout', 'full') != 'full':
+        raise ValueError('Invalid Windows release layout')
     if plan.get('source_verified') is not True:
         raise ValueError('Audit plans from an uncommitted worktree cannot be built or published')
     for key in ('mpv_commit', 'config_commit'):
@@ -209,6 +215,7 @@ def public_config(name):
     path = PurePosixPath(name)
     return (not any(part.lower() in PRIVATE_DIRS for part in path.parts)
             and path.name.lower() != 'local.conf'
+            and path.parts[:2] != ('release', 'base')
             and (name in CONFIG_FILES or path.parts[0] in CONFIG_DIRS))
 
 
@@ -228,47 +235,9 @@ def snapshot_config(source, commit, destination):
                 target = destination / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(zipped.read(info))
-    for name in ('files', 'cache', 'state', 'playlists'):
-        (destination / name).mkdir(parents=True)
-    # Distribution defaults only. The repository owner's configuration is untouched.
-    (destination / 'local.conf').write_text(
-        '# Portable release defaults; personal settings may override these.\n'
-        'script-opts-append=mpv_torrserver-torrserver_init=no\n'
-        'ytdl-raw-options-remove=cookies-from-browser\n', encoding='utf-8')
-
-
-def base_features(config):
-    items = json.loads((config / 'release/base/extensions.json').read_text(encoding='utf-8'))
-    ids = [item['id'] for item in items]
-    if len(set(ids)) != len(ids) or not all(re.fullmatch(r'[a-z][a-z0-9-]+', name) for name in ids):
-        raise ValueError('Invalid Base extension ids')
-    for item in items:
-        if not safe_member(item['script']) or not (config / item['script']).exists():
-            raise ValueError('Missing or invalid extension script: ' + item['id'])
-    return ids
-
-
-def assemble_base(player):
-    config = player / 'portable_config'
-    base = config / 'release/base'
-    if not (base / 'mpv.conf').is_file():
-        return
-    for source, target in [('mpv.conf', config / 'mpv.conf'), ('input.conf', config / 'input.conf'),
-                           ('uosc.conf', config / 'script-opts/uosc.conf'), ('start-mpv.cmd', player / 'start-mpv.cmd')]:
-        shutil.copyfile(base / source, target)
-    names = base_features(config)
-    for directory in BASE_DATA_DIRS:
-        (config / directory).mkdir(parents=True, exist_ok=True)
-    for name in names:
-        (config / 'state' / (name + '.conf')).write_text('# Disabled\n', encoding='utf-8', newline='\n')
-    main = config / 'mpv.conf'
-    text = main.read_text(encoding='utf-8')
-    user_include = 'include=~~/local.conf\n'
-    if not text.endswith(user_include):
-        raise ValueError('Base user overrides must load last')
-    managed = ''.join(f'include=~~/state/{name}.conf\n' for name in names)
-    main.write_text(text.removesuffix(user_include) + managed + user_include, encoding='utf-8', newline='\n')
-    (config / 'local.conf').write_text('# User overrides. This file is private.\n', encoding='utf-8', newline='\n')
+    for name in DATA_DIRS:
+        (destination / name).mkdir(parents=True, exist_ok=True)
+    (destination / 'local.conf').write_bytes(RELEASE_DEFAULTS)
 
 
 def validate_capabilities(runtime, settings, env=None):
@@ -305,9 +274,12 @@ def package_release(args):
     for key in ('mpv_tag', 'mpv_commit'):
         if provenance[key] != plan[key]:
             raise ValueError('Runtime source differs from planned official tag')
-    # A configuration-only revision can reuse the same tagged Windows build.
-    native_dependencies = dict(provenance['dependencies'], revision=plan['build']['revision'])
-    if native_dependencies != plan['build']:
+    # Configuration packaging metadata does not change the compiled runtime.
+    config_only = {'revision', 'components', 'pending_components'}
+    native_dependencies = {key: value for key, value in provenance['dependencies'].items()
+                           if key not in config_only}
+    planned_dependencies = {key: value for key, value in plan['build'].items() if key not in config_only}
+    if native_dependencies != planned_dependencies:
         raise ValueError('Runtime dependency pins differ from the release plan')
     if not re.search(r'\bmpv v?' + re.escape(plan['mpv_tag'][1:]) + r'(?:\s|[-+])', version):
         raise ValueError('Runtime version differs from planned official release')
@@ -318,10 +290,8 @@ def package_release(args):
     if config.exists():
         raise ValueError('Runtime must not contain bundled personal configuration')
     snapshot_config(source, plan['config_commit'], config)
-    assemble_base(player)
-    setup_launcher = config / 'tools/first-setup.cmd'
-    if setup_launcher.is_file():
-        shutil.copyfile(setup_launcher, player / setup_launcher.name)
+    for launcher in (config / 'release/start-mpv.cmd', config / 'tools/first-setup.cmd'):
+        shutil.copyfile(launcher, player / launcher.name)
     dump(player / 'release-info.json', plan)
     dump(player / 'components.json', {'schema': 1, 'components': plan['build']['components'],
                                      'pending': plan['build']['pending_components']})
@@ -404,28 +374,51 @@ mp.add_timeout(15, function() mp.commandv('quit', '5') end)
     print('PASS (CPU/scripts only): ' + str(evidence / 'report.json'))
 
 
+def release_layout(mpv_conf):
+    # Published Base builds explicitly loaded this controller in their active mpv.conf.
+    if b'scripts-append=~~/release/base/extensions.lua' in mpv_conf.splitlines():
+        return 'base'
+    return 'full'
+
+
+def validate_menu_report(report, player_sha256, layout, config_commit=None):
+    if (report.get('ok') is not True or report.get('player_sha256') != player_sha256
+            or report.get('layout') != layout or report.get('renderer') != 'd3d11-warp'
+            or report.get('media') != 'local-h264-aac'
+            or (config_commit is not None and report.get('config_commit') != config_commit)):
+        raise ValueError(f'Missing a successful {layout} release menu check for this player')
+
+
+def check_archived_menu(zipped, report, legacy=False):
+    layout = release_layout(zipped.read('MPV/portable_config/mpv.conf'))
+    if layout == 'base' and not legacy:
+        raise ValueError('Publishing new Base releases is no longer supported')
+    if legacy and layout == 'full' and 'layout' not in report:
+        # Full-menu reports predate the field introduced for the Base release.
+        report = dict(report, layout='full')
+    config_commit = None if legacy else json.loads(zipped.read('MPV/release-info.json'))['config_commit']
+    with zipped.open('MPV/mpv.exe') as binary:
+        validate_menu_report(report, _hash_stream(binary), layout, config_commit)
+
+
 def write_player_zip(player, target):
-    is_base = (player / 'start-mpv.cmd').is_file()
-    if is_base and any((player / name).exists() for name in ('components', 'VSScript.dll')):
-        raise ValueError('Base release staging must be free of optional runtimes')
+    config = player / 'portable_config'
+    if release_layout((config / 'mpv.conf').read_bytes()) != 'full':
+        raise ValueError('New releases must use the repository configuration')
+    if (config / 'local.conf').read_bytes() != RELEASE_DEFAULTS:
+        raise ValueError('Staged local.conf differs from the public release defaults')
+    if any((player / name).exists() for name in ('components', 'VSScript.dll', 'vs-plugins')):
+        raise ValueError('Release staging must be free of optional runtimes')
     # Capture the input file list before creating the ZIP, which may be inside player.
     files = list(distributable_files(player))
     with zipfile.ZipFile(target, 'x', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for path, relative in files:
-            if relative == 'portable_config/local.conf':
+            if path.name.lower() == 'local.conf':
                 continue
             archive.write(path, 'MPV/' + relative)
-        # Empty directories and generated defaults must exist even on first run.
-        for name in ('files', 'cache', 'state', 'playlists'):
+        for name in DATA_DIRS:
             archive.writestr('MPV/portable_config/' + name + '/', b'')
-        local = ((player / 'portable_config/local.conf').read_bytes() if not is_base
-                 else b'# User overrides. This file is private.\n')
-        archive.writestr('MPV/portable_config/local.conf', local)
-        if is_base:
-            for directory in BASE_DATA_DIRS:
-                archive.writestr(f'MPV/portable_config/{directory}/', b'')
-            for name in base_features(player / 'portable_config'):
-                archive.writestr('MPV/portable_config/state/' + name + '.conf', b'# Disabled\n')
+        archive.writestr('MPV/portable_config/local.conf', RELEASE_DEFAULTS)
     if target.stat().st_size >= 2 * 1024**3:
         raise ValueError('Release asset must be smaller than 2 GiB')
 
@@ -438,13 +431,8 @@ def archive_release(args):
         raise ValueError('Missing or mismatched successful runtime check')
     if report['files_sha256'] != fingerprint(player):
         raise ValueError('Player changed after verification; run the check again')
-    is_base = (player / 'start-mpv.cmd').is_file()
-    menu_path = getattr(args, 'menu_report', None)
-    if menu_path:
-        menu_report = json.loads(Path(menu_path).read_text(encoding='utf-8'))
-        if (menu_report.get('ok') is not True or menu_report.get('player_sha256') != hash_file(player / 'mpv.exe')
-                or (is_base and menu_report.get('layout') != 'base')):
-            raise ValueError('Menu check failed or belongs to a different player layout')
+    menu_report = json.loads(Path(args.menu_report).read_text(encoding='utf-8'))
+    validate_menu_report(menu_report, hash_file(player / 'mpv.exe'), 'full', plan['config_commit'])
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     target = output / (plan['tag'] + '-windows-x64.zip')
@@ -452,22 +440,18 @@ def archive_release(args):
     (output / 'SHA256SUMS').write_text(hash_file(target) + '  ' + target.name + '\n', encoding='utf-8')
     dump(output / 'release-plan.json', plan)
     dump(output / 'smoke-report.json', report)
-    if menu_path:
-        dump(output / 'menu-report.json', menu_report)
+    dump(output / 'menu-report.json', menu_report)
+    guide_url = f'https://github.com/{plan["repository"]}/blob/{plan["config_commit"]}/docs/windows-guide.md'
     notes = (f'Based on [{plan["mpv_tag"]}]({plan["upstream_url"]}), source `{plan["mpv_commit"]}`.\n\n'
              f'Configuration commit: `{plan["config_commit"]}`. Windows x64, project build with VapourSynth.\n\n'
-             'Automated checks cover CPU playback, script startup, next-file/reset and native command parsing. '
-             'GPU rendering, VS output, AI inference and fresh-machine portability require acceptance before stable promotion.\n\n'
-             'Optional components are versioned separately. This candidate does not claim a complete offline AI/VS installation.\n')
-    if is_base:
-        notes += ('\n## Windows x64 Base\n\nExtract the ZIP and run MPV/start-mpv.cmd. '
-                  'Whisper and RTX VapourSynth can be installed from the in-player Extensions menu '
-                  'or MPV/first-setup.cmd. Extensions are disabled by default.\n')
-    elif (player / 'first-setup.cmd').is_file():
-        notes += ('\nExtract the Windows x64 ZIP and open MPV/mpv.exe. '
-                  'Double-click MPV/first-setup.cmd to download optional components from upstream. '
-                  'Whisper runs on CPU or NVIDIA CUDA. VapourSynth, Qwen and SenseVoice require '
-                  'a compatible NVIDIA GPU and driver for the offered presets.\n')
+             'Extract the ZIP and run `MPV/start-mpv.cmd`. For optional setup or migration, '
+             'run `MPV/first-setup.cmd`. The subtitle menu can translate an existing SRT '
+             'with Bilibili Index-Translate without an API key or local model. '
+             'Speech recognition and VapourSynth use optional runtimes and models. See the '
+             f'[Windows guide]({guide_url}), included as `MPV/portable_config/docs/windows-guide.md`.\n\n'
+             'Automated checks cover CPU playback, script startup, next-file/reset, native command parsing '
+             'and the release menu with software D3D11 (WARP). See `smoke-report.json` and `menu-report.json`. '
+             'Physical GPU rendering, VS output, AI inference and fresh-machine portability require separate checks.\n')
     if selected_backports(plan):
         notes += '\nUpstream compatibility backports (included in mpv-source.patch):\n' + ''.join(
             f'- [{commit[:7]}](https://github.com/mpv-player/mpv/commit/{commit})\n' for commit in selected_backports(plan))
@@ -475,8 +459,6 @@ def archive_release(args):
         notes += '\nProject compatibility patches (included in mpv-source.patch):\n' + ''.join(
             f'- [{path}](https://github.com/{plan["repository"]}/blob/{plan["config_commit"]}/{path})\n'
             for path in selected_local_patches(plan))
-    if menu_path:
-        notes += '\nRelease menu and playback checks passed with software D3D11 (WARP). See menu-report.json.\n'
     (output / 'release-notes.md').write_text(notes, encoding='utf-8')
     print('Created: ' + str(target))
 
@@ -496,6 +478,14 @@ def check_archive(args):
             for info in zipped.infolist():
                 if not safe_member(info.filename.rstrip('/')):
                     raise ValueError('Unsafe ZIP member: ' + info.filename)
+            if json.loads(zipped.read('MPV/release-info.json')) != plan:
+                raise ValueError('Archive and release plan differ')
+            legacy = 'layout' not in plan
+            menu_path = assets / 'menu-report.json'
+            # The original r1 shipped before menu reports were introduced.
+            if menu_path.exists() or not legacy or plan['build']['revision'] != 1:
+                menu_report = json.loads(menu_path.read_text(encoding='utf-8'))
+                check_archived_menu(zipped, menu_report, legacy=legacy)
             zipped.extractall(unpacked)
         check_release(argparse.Namespace(player=unpacked / 'MPV', evidence=args.evidence))
     report = json.loads((Path(args.evidence) / 'report.json').read_text(encoding='utf-8'))
@@ -524,12 +514,7 @@ def publish_release(args):
         raise ValueError('Draft belongs to a different configuration commit; increase revision')
     menu_report = json.loads((directory / 'menu-report.json').read_text(encoding='utf-8'))
     with zipfile.ZipFile(directory / expected_archive) as zipped:
-        is_base = 'MPV/start-mpv.cmd' in zipped.namelist()
-        with zipped.open('MPV/mpv.exe') as binary:
-            binary_hash = _hash_stream(binary)
-    if (menu_report.get('ok') is not True or menu_report.get('player_sha256') != binary_hash
-            or (is_base and menu_report.get('layout') != 'base')):
-        raise ValueError('Final player has not passed the release menu check')
+        check_archived_menu(zipped, menu_report)
     if not existing:
         run(['gh', 'release', 'create', plan['tag'], '--repo', repo, '--target', plan['config_commit'],
              '--draft', '--prerelease', '--latest=false', '--title', plan['tag'],

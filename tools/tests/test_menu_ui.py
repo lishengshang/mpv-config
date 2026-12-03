@@ -81,6 +81,9 @@ def main():
     report['media'] = 'local-h264-aac' if options.local_media else 'lavfi-device'
     report['layout'] = 'base' if options.base else ('full' if options.full else 'isolated')
     report['player_sha256'] = hashlib.sha256((ROOT.parent / 'mpv.exe').read_bytes()).hexdigest()
+    release_info = ROOT.parent / 'release-info.json'
+    if options.full and release_info.is_file():
+        report['config_commit'] = json.loads(release_info.read_text(encoding='utf-8'))['config_commit']
     report['fatal_errors'] = [line for line in log.splitlines() if re.match(r'^\[.*?\]\[f\]\[', line)]
     report['runtime_errors'] = [line for line in log.splitlines() if re.match(r'^\[.*?\]\[e\]\[', line)]
     report['ok'] = bool(report.get('ok') and code == 0 and not timed_out and 'MENU UI PASS:' in log)

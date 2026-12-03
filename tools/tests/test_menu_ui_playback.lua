@@ -127,6 +127,30 @@ add('load two subtitle tracks', function()
     mp.commandv('sub-add', mp.command_native({'expand-path', o.output .. '/one.srt'}), 'select', '测试主字幕')
     mp.commandv('sub-add', mp.command_native({'expand-path', o.output .. '/two.srt'}), 'auto', '测试次字幕')
 end, function() return #(get('track-list') or {}) >= 4 end)
+if get('options/load-scripts') == true then
+    add('open subtitle actions', function() open('字幕 > 下载／生成') end, function() return kind() == 'menu-ui' end)
+    add('open AI subtitle manager through menu', function()
+        choose('字幕 > 下载／生成', 'AI 字幕与翻译…')
+    end, function() return kind() == 'ai-subtitle-manager' end)
+    add('external SRT ready for manual translation', function()
+        local page = get('user-data/ai-subtitles/menu')
+        local original = assert(find('generate', page.items), 'missing original subtitle action')
+        local translate = assert(find('translate', page.items), 'missing translation action')
+        check(original.selectable and original.title == '加载原文字幕', 'selected external SRT available')
+        check(translate.selectable, 'translation enabled without a local ASR runtime')
+        local status = get('user-data/ai-subtitles/status')
+        check(not status.running and not status.translation, 'opening this menu did not start recognition or translation')
+        -- A freshly staged player has public defaults. A daily config can have its own provider and components.
+        if utils.file_info(mp.command_native({'expand-path', '~~/../release-info.json'})) then
+            check(translate.title == '翻译为中文' and translate.hint:find('哔哩哔哩', 1, true)
+                and translate.hint:find('无需 API Key', 1, true), 'Bilibili translation offered without credentials')
+            for _, path in ipairs({'~~/cache/first-setup/downloads', '~~/../components'}) do
+                check(not utils.file_info(mp.command_native({'expand-path', path})), 'unexpected download or installation: ' .. path)
+            end
+        end
+        close()
+    end, function() return kind() == nil end)
+end
 add('secondary F-key', function() mp.commandv('keypress', 'ALT+F11') end,
     function() return kind() == 'menu-ui' and menu().title == '选择次字幕' end)
 add('choose secondary actual Enter', function()

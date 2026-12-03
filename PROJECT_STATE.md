@@ -1,10 +1,9 @@
 # 在途工作与已知问题
 
-## Base 发行与迁移
+## Windows 发行与迁移
 
-- 在另一台干净的 Windows 机器上解压 Base，复测首次启动、Whisper 安装和旧版迁移。迁移后核对播放进度、已生成字幕和个人配置副本，并在移动播放器目录后再试一次。[组件安装与迁移](docs/config-checks.md#组件安装与迁移)
-- r7 的在线字幕搜索依赖 `ziggy-windows.exe`，发行包缺少这个文件。后续发行需补齐依赖或调整菜单。当前可从右键菜单加载本地字幕。[字幕使用说明](docs/ai-subtitles.md)
-- 公开离线组件仍待补齐。[`release/manifest.json`](release/manifest.json) 的 `components` 列表为空。打包前需核实 Faster-Whisper-XXL 的再分发授权，并补全 FFmpeg、VS、模型及依赖的来源和随包许可材料。Base 联网按需安装的组件另见[组件安装与迁移](docs/config-checks.md#组件安装与迁移)。
+- GitHub 的正式版 r7 仍缺 uosc 的在线字幕搜索辅助程序。统一版的字幕下载入口由 `sub_assrt` 提供，翻译可直接选择外部 SRT。[Windows 使用指南](docs/windows-guide.md)
+- 在另一台干净 Windows 机器手动装入 Whisper 和 VS，再核对播放续播、字幕与设置迁移。DirectML 预设仍需 AMD 或 Intel 实机覆盖。
 
 ## 待验证的播放场景
 

@@ -73,6 +73,7 @@ local o = {
     segment_duration = 10,
     ---- GPT API Options ----
     -- Compatible with other AI API with the same structure as the GPT API
+    translation_provider = 'auto',
     api_url = "https://api.openai.com/v1/chat/completions",
     api_key = "",
     api_mode = "gpt-4o",
@@ -81,6 +82,7 @@ local o = {
     -- See the corresponding API documentation for instructions
     api_rate = 15,
     translation_max_requests = 20,
+    bilibili_max_requests = 120,
     translation_max_chars = 0,
     auto_translate = 'foreign',
     api_timeout = 180,
@@ -99,6 +101,8 @@ local o = {
 options.read_options(o, _, function() end)
 ------------------------
 
+local bilibili_endpoint = 'https://index-translate.bilibili.com/v1/chat/completions'
+local bilibili_model = 'Index-Translate-35B-A3B'
 local fast_whisper_path = mp.command_native({ "expand-path", o.fast_whisper_path })
 local whisper_model_dir = o.whisper_model_dir ~= '' and mp.command_native({'expand-path', o.whisper_model_dir}) or ''
 local selected_backend = (o.backend == 'qwen' or o.backend == 'sensevoice') and o.backend or 'whisper'
@@ -113,8 +117,8 @@ local sensevoice_python = mp.command_native({'expand-path', o.sensevoice_python}
 local sensevoice_model = mp.command_native({'expand-path', o.sensevoice_model})
 local sensevoice_runner = mp.command_native({'expand-path', '~~/tools/runtime/sensevoice_subtitles.py'})
 local ffmpeg_path = mp.command_native({'expand-path', o.ffmpeg_path})
-local cache_root = mp.command_native({ "expand-path",
-    o.output_path == "source" and "~~/cache/ai-subtitles" or o.output_path })
+local cache_root = mp.command_native({'expand-path',
+    o.output_path == 'source' and '~~/cache/ai-subtitles' or o.output_path})
 local output_path
 local pid = mp.get_property_native('pid')
 local temp_path = os.getenv("TEMP") or "/tmp/"
@@ -155,7 +159,6 @@ local ui
 
 local is_windows = package.config:sub(1, 1) == "\\"
 
-local base_whisper = mp.get_property_native('options/script-opts', {})['extensions-whisper'] == 'yes'
 local api_helper = is_windows and mp.find_config_file and mp.find_config_file('tools/subtitle-api.ps1')
 local saved_service, configuring_service
 local function service_command(action, ...)
@@ -174,8 +177,17 @@ local function read_service(result)
     end
 end
 
-local function has_service()
+local function has_custom_service()
     return saved_service ~= nil or (o.api_key and o.api_key:match('%S') ~= nil)
+end
+
+local function use_bilibili()
+    return o.translation_provider == 'bilibili' or
+        (o.translation_provider ~= 'custom' and not has_custom_service())
+end
+
+local function has_service()
+    return use_bilibili() or has_custom_service()
 end
 
 if is_windows and api_helper and mp.find_config_file('state/subtitle-api.json') then
@@ -238,10 +250,10 @@ local function current_entry(extra)
     path = protocol and path or normalize(path)
     local info = protocol and {} or utils.file_info(path)
     if not info or (not protocol and not info.is_file) then return nil end
-    local backend = utils.file_info(fast_whisper_path) or {}
     -- URLs may contain credentials; only their hash is persisted.
     local source = protocol and ('url:' .. subtitle_cache.digest(path)) or path
     if is_windows and not protocol then source = source:gsub('\\', '/'):lower() end
+    local backend = utils.file_info(fast_whisper_path) or {}
     local identity = utils.format_json({'asr-cache-v2', source,
         tostring(info.size or ''), tostring(info.mtime or ''),
         tostring(mp.get_property_native('aid', 'auto')), fast_whisper_path,
@@ -296,22 +308,35 @@ end
 local function translation_paths(source)
     local data = subtitle_cache.read(source)
     if not subtitle_cache.valid_srt(data) then return nil end
-    local identity = utils.format_json({subtitle_pipeline.version, subtitle_cache.digest(data), o.translate,
-        o.api_mode, subtitle_cache.digest(o.api_url), tostring(o.api_temperature)})
-    local dir = utils.join_path(utils.split_path(source), 'translations/' .. subtitle_cache.digest(identity))
-    local item = {dir = dir, identity = identity, srt = utils.join_path(dir, 'subtitles.translate.srt'),
+    local direct = use_bilibili()
+    local identity = utils.format_json({direct and subtitle_pipeline.direct_version or subtitle_pipeline.version,
+        subtitle_cache.digest(data), o.translate, direct and bilibili_model or o.api_mode,
+        subtitle_cache.digest(direct and bilibili_endpoint or o.api_url), direct and '0' or tostring(o.api_temperature)})
+    local parent = direct and utils.join_path(cache_root, '_translations') or
+        utils.join_path(utils.split_path(source), 'translations')
+    local dir = utils.join_path(parent, subtitle_cache.digest(identity))
+    local item = {dir = dir, identity = identity, direct = direct, srt = utils.join_path(dir, 'subtitles.translate.srt'),
         ass = utils.join_path(dir, 'subtitles.' .. o.translate .. '.ass'), progress = utils.join_path(dir, 'progress.json'),
         calibrated = utils.join_path(dir, 'subtitles.calibrated.srt')}
     return item
 end
 
 local function valid_calibration(item, source)
+    if item.direct then return false end
     local data = subtitle_cache.read(item.calibrated)
     if not data or subtitle_cache.read(item.calibrated .. '.complete') ~= subtitle_cache.digest(data) then return false end
     local original, corrected = subtitle_layout.parse(subtitle_cache.read(source)), subtitle_layout.parse(data)
     if not original or not corrected or #original ~= #corrected then return false end
     for i, cue in ipairs(original) do if cue.key ~= corrected[i].key then return false end end
     return true
+end
+
+local function completed_translation(item, source)
+    if not item or (not item.direct and not valid_calibration(item, source)) then return nil end
+    local data = subtitle_cache.read(item.srt)
+    if not subtitle_cache.valid_srt(data) or
+        subtitle_cache.read(item.srt .. '.complete') ~= subtitle_cache.digest(data) then return nil end
+    return item.srt
 end
 
 local function current_artifacts()
@@ -331,10 +356,8 @@ local function current_artifacts()
     end
     local item = translation_paths(source)
     local calibrated = item and valid_calibration(item, source)
-    local translated = calibrated and subtitle_cache.read(item.srt)
     return {original = source, identity = subtitle_cache.digest(data), calibrated = calibrated and item.calibrated or nil,
-        translated = subtitle_cache.valid_srt(translated) and
-            subtitle_cache.read(item.srt .. '.complete') == subtitle_cache.digest(translated) and item.srt or nil}
+        translated = completed_translation(item, source)}
 end
 
 local function refresh_ui_menu()
@@ -374,7 +397,10 @@ local function publish_status(translation_status)
         identity = entry and (entry.key .. ':' .. (artifacts.identity or '')) or '',
         translated = artifacts.translated ~= nil, recognizing = whisper_running, translation = report,
         recognition_error = recognition_error,
-        auto_translate = o.auto_translate, target = o.translate, max_requests = o.translation_max_requests,
+        auto_translate = o.auto_translate, target = o.translate,
+        max_requests = use_bilibili() and o.bilibili_max_requests or o.translation_max_requests,
+        direct_translation = use_bilibili(),
+        can_select_translation_provider = has_custom_service(),
         backend = asr_presets.current(selected_backend, o).title,
         language = asr_presets.language_title(o.language),
         existing_subtitles = (function()
@@ -551,9 +577,7 @@ local function load_cached(entry, auto)
     if auto and mp.get_property('sid', 'no') == 'no' then auto = false end
     append_sub(entry.srt, auto)
     local item = translation_paths(entry.srt)
-    local translated = item and subtitle_cache.read(item.srt)
-    if item and valid_calibration(item, entry.srt) and subtitle_cache.valid_srt(translated) and
-        subtitle_cache.read(item.srt .. '.complete') == subtitle_cache.digest(translated) then
+    if completed_translation(item, entry.srt) then
         local saved = utils.parse_json(subtitle_cache.read(item.progress) or '')
         translation_cached = saved and saved.job or {requests = 0, input_chars = 0, tokens = 0}
         translation_cached.state, translation_cached.message = 'completed', '已复用完成译文'
@@ -721,7 +745,7 @@ generate_ass = function(subtitles_file, auto, item, background)
     local calibrated = valid_calibration(item, subtitles_file) and subtitle_cache.read(item.calibrated)
     local ass, err = subtitle_layout.render(calibrated or subtitle_cache.read(subtitles_file), subtitle_cache.read(translated_file), {
         scale = o.font_scale, font = o.font_name, line_width = o.layout_line_width,
-        max_lines = o.layout_max_lines, max_seconds = o.layout_max_seconds})
+        max_lines = o.layout_max_lines, max_seconds = o.layout_max_seconds, ordered_translation = item.direct})
     if not ass or not subtitle_cache.write(merge_file, ass) then
         msg.warn('AI subtitle layout failed: ' .. tostring(err or merge_file))
         return false
@@ -738,15 +762,23 @@ generate_ass = function(subtitles_file, auto, item, background)
 end
 
 -------------Translation function----------------
+local function translation_busy()
+    local report = translation_job and translation_job.snapshot()
+    return report and (report.state == 'running' or report.state == 'waiting' or
+        report.state == 'retrying' or report.state == 'budget')
+end
+
+local function clear_translation()
+    translation_job, translation_path, translation_cached, previous_translation = nil, nil, nil, nil
+end
+
 local function configure_service()
     if not is_windows or not api_helper then
         ui.notice('请在 local.conf 中设置翻译接口', 5)
         return
     end
     if configuring_service then return end
-    local report = translation_job and translation_job.snapshot()
-    if report and (report.state == 'running' or report.state == 'waiting' or
-            report.state == 'retrying' or report.state == 'budget') then
+    if translation_busy() then
         ui.notice('请先完成或取消当前翻译任务', 5)
         return
     end
@@ -754,6 +786,8 @@ local function configure_service()
     mp.command_native_async(service_command('Configure', '-OwnerPid', tostring(pid)), function(ok, result)
         configuring_service = false
         if ok and read_service(result) then
+            clear_translation()
+            o.translation_provider = 'custom'
             ui.notice('翻译服务测试通过，已保存', 5)
         elseif not result or result.status ~= 2 then
             ui.notice('无法打开或保存翻译服务设置', 5)
@@ -762,22 +796,28 @@ local function configure_service()
     end)
 end
 
--- Call the GPT API
+-- The public Index-Translate endpoint does not use custom credentials.
 local request_sequence = 0
-local function call_gpt_api(subtitles, callback, batch)
-    if not has_service() then callback({status = 401, error = '未配置 API Key'}); return function() end end
+local function request_translation(subtitles, callback, batch)
+    local direct = batch.direct == true
+    if not direct and not has_custom_service() then
+        callback({status = 401, error = '未配置 API Key'})
+        return function() end
+    end
     local dir = utils.join_path(cache_root, '_requests')
     if not subtitle_cache.mkdir(dir) then callback({status = 400, error = '无法创建请求目录'}); return function() end end
     request_sequence = request_sequence + 1
     local base = utils.join_path(dir, tostring(pid) .. '-' .. generation .. '-' .. request_sequence)
     local auth, body, headers = base .. '.auth', base .. '.json', base .. '.headers'
     local prompt = assert(batch and batch.prompt, 'Missing subtitle processing stage')
-    local payload = utils.format_json({model = o.api_mode,
+    local payload = direct and utils.format_json({model = bilibili_model, temperature = 0, max_tokens = 1024,
+        stream = false, chat_template_kwargs = {enable_thinking = false},
+        messages = {{role = 'user', content = prompt .. '\n\n' .. subtitles}}}) or utils.format_json({model = o.api_mode,
         temperature = batch.stage == 'calibration' and 0.1 or o.api_temperature,
         messages = {{role = 'system', content = prompt}, {role = 'user', content = subtitles}}})
     local function cleanup() os.remove(auth); os.remove(body); os.remove(headers) end
-    local service = saved_service
-    if not subtitle_cache.write(body, payload) or (not service and not subtitle_cache.write(auth,
+    local service = not direct and saved_service
+    if not subtitle_cache.write(body, payload) or (not direct and not service and not subtitle_cache.write(auth,
         'Authorization: Bearer ' .. o.api_key .. '\nContent-Type: application/json\n')) then
         cleanup(); callback({status = 400, error = '无法保存请求参数'}); return function() end
     end
@@ -785,6 +825,13 @@ local function call_gpt_api(subtitles, callback, batch)
     if service then
         command = service_command('Request', '-Revision', service.revision, '-RequestPath', body,
             '-TimeoutSeconds', tostring(math.max(1, math.min(900, o.api_timeout))))
+    elseif direct then
+        command = {name = 'subprocess', playback_only = false, capture_stdout = true, capture_stderr = true,
+            args = {'curl', '--disable', '-sS', '--connect-timeout', '10',
+                '--max-time', tostring(math.max(1, math.min(120, o.api_timeout))),
+                '--user-agent', 'Index-Translate-Client/1.0', '--header', 'Content-Type: application/json',
+                '--data-binary', '@' .. body, '--dump-header', headers, '--write-out',
+                '\nMPV_HTTP_STATUS:%{http_code}', bilibili_endpoint}}
     else
         command = {name = 'subprocess', playback_only = false, capture_stdout = true, capture_stderr = true,
             args = {'curl', '-sS', '--fail-with-body', '--connect-timeout', '10', '--max-time', tostring(o.api_timeout),
@@ -823,11 +870,19 @@ local function call_gpt_api(subtitles, callback, batch)
         local retry_after = translation_queue.retry_after(retry)
         local finish_reason = type(choice) == 'table' and choice.finish_reason
         if finish_reason == 'length' then text = nil end
-        callback({status = status, text = type(text) == 'string' and text or nil,
-            tokens = tonumber(usage) or 0, retry_after = retry_after,
-            error = finish_reason == 'length' and '接口输出被截断；保留原文，请更换可容纳全文的模型' or
+        local error_message
+        if direct then
+            if finish_reason == 'length' then error_message = '哔哩哔哩接口输出被截断，原文已保留'
+            elseif status == 0 then error_message = '无法连接哔哩哔哩翻译服务'
+            elseif status ~= 200 then error_message = '哔哩哔哩翻译接口 HTTP ' .. status
+            else error_message = '哔哩哔哩翻译返回的字幕行不完整或编号不符' end
+        else
+            error_message = finish_reason == 'length' and '接口输出被截断；保留原文，请更换可容纳全文的模型' or
                 (status == 200 and (type(text) ~= 'string' and '响应结构不符或校准未完整返回' or nil) or
-                (status == 400 or status == 413) and '接口拒绝全文请求（可能超出上下文）；保留原文，请检查模型限制' or ('HTTP ' .. status))})
+                (status == 400 or status == 413) and '接口拒绝全文请求（可能超出上下文）；保留原文，请检查模型限制' or ('HTTP ' .. status))
+        end
+        callback({status = status, text = type(text) == 'string' and text or nil,
+            tokens = tonumber(usage) or 0, retry_after = retry_after, error = error_message})
     end)
     pending_jobs[signal] = true
     return function() pending_jobs[signal] = nil; mp.abort_async_command(signal); cleanup() end
@@ -846,8 +901,10 @@ local function translate_and_write(subtitles, source, item, keep_selection)
     translation_source = source
     translation_selection = mp.get_property('sid', 'no')
     translation_cached = nil
-    local plan = subtitle_pipeline.plan(subtitles, o.translate)
+    local plan = item.direct and subtitle_pipeline.direct_plan(subtitles, o.translate) or
+        subtitle_pipeline.plan(subtitles, o.translate)
     local function serialize(values)
+        if plan.serialize then return plan.serialize(values) end
         local lines, count = {}, 0
         for _, cue in ipairs(subtitles) do
             if values[cue.key] then
@@ -858,6 +915,7 @@ local function translate_and_write(subtitles, source, item, keep_selection)
         return table.concat(lines)
     end
     local function save_calibrated(values)
+        if item.direct then return true end
         local calibrated = plan.calibrated(values)
         local data = calibrated and serialize(calibrated)
         return data and subtitle_cache.write_atomic(item.calibrated, data) and
@@ -865,16 +923,23 @@ local function translate_and_write(subtitles, source, item, keep_selection)
     end
     translation_job = translation_queue.new({cues = plan.cues, next_batch = plan.next_batch, decode = plan.decode,
         describe = plan.describe, rate = o.api_rate, retries = o.translation_retries,
-        retry_base = o.translation_retry_base, max_requests = o.translation_max_requests, max_chars = o.translation_max_chars,
-        now = function() return mp.get_time() end, wall_now = os.time, schedule = later, send = call_gpt_api,
+        retry_base = o.translation_retry_base,
+        max_requests = item.direct and o.bilibili_max_requests or o.translation_max_requests,
+        max_chars = o.translation_max_chars,
+        now = function() return mp.get_time() end, wall_now = os.time, schedule = later, send = request_translation,
         publish = function(status)
             if not resetting then
-                if status.state == 'failed' then ui.notice('校准／翻译未完成，原文已保留；请查看任务详情', 6)
+                if status.state == 'failed' then
+                    ui.notice(item.direct and '哔哩哔哩翻译未完成，请查看任务详情。原文已保留' or
+                        '校准／翻译未完成，原文已保留；请查看任务详情', 6)
                 elseif status.state == 'budget' then ui.notice('处理已暂停，可在 AI 字幕页继续；原文已保留', 6)
-                elseif status.state == 'completed' then ui.notice('双语字幕已生成；原文、校准稿和译文已保留', 6)
-                elseif status.state == 'cancelled' then ui.notice('已取消校准／翻译，原文和已完成部分保留', 5)
+                elseif status.state == 'completed' then
+                    ui.notice(item.direct and '双语字幕已生成，原文和译文均已保存' or
+                        '双语字幕已生成；原文、校准稿和译文已保留', 6)
+                elseif status.state == 'cancelled' then ui.notice('任务已取消，原文和已完成部分保留', 5)
                 elseif not previous_translation or previous_translation.stage ~= status.stage then
-                    ui.notice(status.stage == 'calibration' and '正在全文校准原文（使用 API）' or '校准完成，正在翻译（使用 API）', 4)
+                    ui.notice(item.direct and '正在使用哔哩哔哩翻译字幕' or
+                        (status.stage == 'calibration' and '正在全文校准原文（使用 API）' or '校准完成，正在翻译（使用 API）'), 4)
                 elseif status.state == 'retrying' and previous_translation.state ~= 'retrying' then
                     ui.notice('翻译服务暂时不可用，正在等待重试；可取消任务', 5)
                 end
@@ -906,10 +971,9 @@ local function translate_and_write(subtitles, source, item, keep_selection)
         end,
         partial = function(values)
             if not save_calibrated(values) then return false end
-            local any = false
-            for _, cue in ipairs(subtitles) do if values[cue.key] then any = true; break end end
-            if not any then return true end
-            local ok = subtitle_cache.write_atomic(item.srt, serialize(values))
+            local data = serialize(values)
+            if data == '' then return true end
+            local ok = subtitle_cache.write_atomic(item.srt, data)
             if ok then generate_ass(source, keep_selection, item, true) end
             return ok
         end,
@@ -932,7 +996,8 @@ local function translate_srt_file(subtitles_file, keep_selection)
         subtitles_file = get_current_sub()
     end
     if not subtitles_file then
-        ui.notice('请先生成原文，或选择一份 SRT 字幕再翻译', 5); publish_status(); return
+        explain('请先生成原文，或选择一份 SRT 字幕再翻译', 5)
+        return
     end
 
     -- Translating an existing sidecar must also keep all new output inside cache.
@@ -955,9 +1020,7 @@ local function translate_srt_file(subtitles_file, keep_selection)
     if translation_job and translation_path ~= item.dir then
         translation_job.cancel(); translation_job, translation_path = nil, nil
     end
-    local completed = subtitle_cache.read(item.srt)
-    if valid_calibration(item, subtitles_file) and subtitle_cache.valid_srt(completed) and
-        subtitle_cache.read(item.srt .. '.complete') == subtitle_cache.digest(completed) then
+    if completed_translation(item, subtitles_file) then
         local saved = utils.parse_json(subtitle_cache.read(item.progress) or '')
         translation_cached = saved and saved.job or {requests = 0, input_chars = 0, tokens = 0}
         translation_cached.state, translation_cached.message = 'completed', '已复用完成译文'
@@ -975,7 +1038,7 @@ end
 --------------------------------------------------
 
 local function maybe_auto_translate(source)
-    if configuring_service or o.auto_translate ~= 'foreign' or not has_service() then return end
+    if configuring_service or use_bilibili() or o.auto_translate ~= 'foreign' or not has_custom_service() then return end
     local metadata = utils.parse_json(subtitle_cache.read(utils.join_path(utils.split_path(source), 'language.json')) or '')
     local languages = metadata and metadata.payload == subtitle_cache.digest(subtitle_cache.read(source) or '') and metadata.languages or {}
     if #languages == 0 and o.language ~= '' then languages = {o.language} end
@@ -1622,10 +1685,25 @@ local function export_cached(destination, kind)
 end
 
 mp.add_hook('on_unload', 50, reset_session)
-mp.register_event('file-loaded', function() load_cached(current_entry(), true); publish_status() end)
+mp.register_event('file-loaded', function()
+    load_cached(current_entry(), true)
+    publish_status()
+end)
+if mp.observe_property then
+    mp.observe_property('sid', 'native', function()
+        local kind = mp.get_property_native('user-data/uosc/menu/type', '')
+        if kind == 'ai-subtitle-manager' or kind == 'ai-subtitle-export' then publish_status() end
+    end)
+end
 
 mp.register_script_message("sub-translate", translate_srt_file)
 mp.register_script_message('sub-fastwhisper-api-settings', configure_service)
+mp.register_script_message('sub-fastwhisper-translation-provider', function()
+    if configuring_service or whisper_running or translation_busy() or not has_custom_service() then return end
+    o.translation_provider = use_bilibili() and 'custom' or 'bilibili'
+    clear_translation()
+    publish_status()
+end)
 mp.register_script_message("sub-fastwhisper", function() whisper(false) end)
 mp.register_script_message('sub-fastwhisper-regenerate', function() whisper(true) end)
 local function open_page(page)
@@ -1644,7 +1722,7 @@ mp.register_script_message('sub-fastwhisper-load-original', function()
     if source then
         append_sub(source)
         ui.notice('原文字幕已加载，本次未调用 API', 5)
-    else ui.notice('没有可加载的原文字幕，请先生成', 5) end
+    else ui.notice('没有可加载的原文字幕，请先加载 SRT 或生成字幕', 5) end
     publish_status()
 end)
 mp.register_script_message('sub-fastwhisper-load-bilingual', function()
@@ -1681,6 +1759,7 @@ mp.register_script_message('sub-fastwhisper-translation-cancel', function()
     if translation_job then translation_job.cancel() end
 end)
 mp.register_script_message('sub-fastwhisper-auto-translate-toggle', function()
+    if use_bilibili() then return end
     o.auto_translate = o.auto_translate == 'foreign' and 'no' or 'foreign'
     ui.notice(o.auto_translate == 'foreign' and '已开启日语等语种自动翻译，仅影响后续任务' or '已关闭自动翻译，仍可手动翻译', 5)
     publish_status()
@@ -1711,9 +1790,8 @@ mp.register_script_message('sub-fastwhisper-existing', function()
         title='使用已有字幕', keep_open=true, items={
             {title='选择内封／已加载字幕…', value={'script-binding', 'uosc/subtitles'}},
             {title='加载本地字幕文件…', value={'script-binding', 'uosc/load-subtitles'}},
-            {title='搜索下载字幕…', value=base_whisper and {'script-binding', 'uosc/download-subtitles'} or
-                {'script-message-to', 'sub_assrt', 'sub-assrt'}},
-        }, footnote='影视优先使用匹配版本的现成字幕；缺失时可返回 AI 字幕生成。'}))
+            {title='搜索下载字幕…', value={'script-message-to', 'sub_assrt', 'sub-assrt'}},
+        }, footnote='翻译可使用已选中的本地 SRT。'}))
 end)
 mp.register_script_message('sub-fastwhisper-backend-menu', function()
     mp.commandv('script-message-to', 'uosc', 'open-menu', utils.format_json(backend_menu()))

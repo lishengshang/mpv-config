@@ -1,6 +1,7 @@
 """Failure-oriented release tests; no GPU, downloads or publishing required."""
 import argparse
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,10 +19,22 @@ import release
 
 def sample_plan():
     settings = release.manifest()
-    return dict(schema=1, repository=settings['repository'], tag=f'player-v0.41.0-r{settings["revision"]}',
+    return dict(schema=1, layout='full', repository=settings['repository'], tag=f'player-v0.41.0-r{settings["revision"]}',
                 mpv_tag='v0.41.0', mpv_commit='a' * 40, config_commit='b' * 40,
                 upstream_url='https://github.com/mpv-player/mpv/releases/tag/v0.41.0',
                 build=settings, needed=True, channel='prerelease', source_verified=True)
+
+
+def write_files(root, files):
+    for name, contents in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+
+
+def menu_report(binary, config_commit):
+    return dict(ok=True, layout='full', renderer='d3d11-warp', media='local-h264-aac',
+                player_sha256=hashlib.sha256(binary).hexdigest(), config_commit=config_commit)
 
 
 class ReleaseChecks(unittest.TestCase):
@@ -51,7 +64,8 @@ class ReleaseChecks(unittest.TestCase):
     def test_archive_members_cannot_escape_or_include_private_state(self):
         for path in ('../local.conf', '/mpv.conf', 'scripts/../local.conf', 'C:/private',
                      'scripts\\..\\private', 'local.conf', 'files/history.log',
-                     'scripts/cache/token', 'tools/__pycache__/private.pyc', '.github/workflows/test.yml'):
+                     'scripts/cache/token', 'tools/__pycache__/private.pyc', '.github/workflows/test.yml',
+                     'release/base/mpv.conf'):
             self.assertFalse(release.public_config(path), path)
         for path in ('mpv.conf', 'scripts/uosc/main.lua', 'local.conf.example', 'release/manifest.json'):
             self.assertTrue(release.public_config(path), path)
@@ -117,88 +131,165 @@ class ReleaseChecks(unittest.TestCase):
                 release.archive_release(args)
             self.assertFalse(args.output.exists())
 
-    def test_stage_copies_setup_launcher_from_committed_config(self):
+    def test_stage_uses_committed_main_configuration_and_both_launchers(self):
         plan = sample_plan()
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            runtime, output = root / 'runtime', root / 'stage'
+            source, runtime, output = root / 'source', root / 'runtime', root / 'stage'
+            main = {'mpv.conf': b'include=~~/profiles.conf\n', 'input.conf': b'P cycle pause\n',
+                    'script-opts/uosc.conf': b'border_radius=5\n'}
+            launchers = {'release/start-mpv.cmd': b'@echo start\n', 'tools/first-setup.cmd': b'@echo setup\n'}
+            write_files(source, {**main, **launchers, '.gitattributes': b'*.conf text eol=lf\n*.cmd text eol=lf\n',
+                                 'release/base/mpv.conf': b'load-scripts=no\n'})
+            release.run(['git', 'init', source])
+            release.run(['git', '-C', source, 'add', '.'])
+            release.run(['git', '-C', source, '-c', 'user.name=test', '-c', 'user.email=test@example.com',
+                         'commit', '-m', 'fixture'])
+            plan['config_commit'] = release.run(['git', '-C', source, 'rev-parse', 'HEAD']).strip()
+            release.dump(root / 'plan.json', plan)
+            (source / 'mpv.conf').write_bytes(b'# uncommitted override\n')
             runtime.mkdir()
             release.dump(runtime / 'build-info.json', dict(
                 mpv_tag=plan['mpv_tag'], mpv_commit=plan['mpv_commit'],
                 dependencies=dict(plan['build'], revision=plan['build']['revision'] - 1)))
-            launcher = b'@echo off\\n'
-            def snapshot(_source, _commit, config):
-                tools = config / 'tools'
-                tools.mkdir(parents=True)
-                (tools / 'first-setup.cmd').write_bytes(launcher)
-            with patch.object(release, 'load_plan', return_value=plan), \
-                    patch.object(release, 'run', return_value=plan['config_commit']), \
-                    patch.object(release, 'validate_capabilities', return_value='mpv ' + plan['mpv_tag'] + ' build'), \
-                    patch.object(release, 'snapshot_config', side_effect=snapshot):
+            with patch.object(release, 'ROOT', source), \
+                    patch.object(release, 'validate_capabilities', return_value='mpv ' + plan['mpv_tag'] + ' build'):
                 release.package_release(argparse.Namespace(plan=root / 'plan.json', output=output, runtime=runtime))
-            self.assertEqual((output / 'MPV/first-setup.cmd').read_bytes(), launcher)
+            player = output / 'MPV'
+            for name, contents in main.items():
+                self.assertEqual((player / 'portable_config' / name).read_bytes(), contents)
+            for name, contents in launchers.items():
+                self.assertEqual((player / Path(name).name).read_bytes(), contents)
+            self.assertFalse((player / 'portable_config/release/base').exists())
+            self.assertEqual(list((player / 'portable_config/state').iterdir()), [])
 
     def test_archive_is_reopenable_and_does_not_ship_test_history(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             player = root / 'MPV'
-            release.dump(player / 'release-info.json', sample_plan())
+            plan = sample_plan()
+            release.dump(player / 'release-info.json', plan)
             config = player / 'portable_config'
-            config.mkdir()
-            (config / 'mpv.conf').write_text('idle=yes\n')
-            (config / 'local.conf').write_text('# Generated distribution defaults\n')
-            (config / 'files').mkdir()
-            (config / 'files/history.log').write_text('private-test-media\n')
+            binary = b'mpv fixture'
+            (player / 'mpv.exe').write_bytes(binary)
+            private = ('files/history.log', 'cache/ai-subtitles/sample.srt',
+                       'state/subtitle-api.json', 'scripts/subdir/local.conf')
+            write_files(config, {'mpv.conf': b'idle=yes\n', 'local.conf': release.RELEASE_DEFAULTS,
+                                 **{name: b'private fixture' for name in private}})
+            menu_path = root / 'menu.json'
+            menu = menu_report(binary, plan['config_commit'])
+            release.dump(menu_path, menu)
             report = root / 'report.json'
             release.dump(report, dict(passed=True, config_commit='b' * 40, mpv_commit='a' * 40,
                                       files_sha256=release.fingerprint(player)))
             for output in (root / 'assets', player / 'assets'):
                 with self.subTest(output=output):
-                    args = argparse.Namespace(player=player, report=report, output=output)
+                    args = argparse.Namespace(player=player, report=report, menu_report=menu_path, output=output)
                     release.archive_release(args)
                     archive = next(output.glob('*.zip'))
                     with zipfile.ZipFile(archive) as zipped:
                         self.assertIsNone(zipped.testzip())
                         self.assertNotIn('MPV/assets/' + archive.name, zipped.namelist())
-                        self.assertNotIn('MPV/portable_config/files/history.log', zipped.namelist())
-                        self.assertIn('MPV/portable_config/files/', zipped.namelist())
-                        self.assertIn('MPV/portable_config/local.conf', zipped.namelist())
+                        for name in private:
+                            self.assertNotIn('MPV/portable_config/' + name, zipped.namelist())
+                        for name in ('files/screen/', 'cache/ai-subtitles/', 'cache/watch_later/'):
+                            self.assertIn('MPV/portable_config/' + name, zipped.namelist())
+                        self.assertEqual(zipped.read('MPV/portable_config/local.conf'), release.RELEASE_DEFAULTS)
+                    self.assertEqual(json.loads((output / 'menu-report.json').read_bytes()), menu)
 
-    def test_base_snapshot_uses_native_includes_and_archives_clean_defaults(self):
+    def test_archive_rejects_optional_runtimes_private_settings_and_legacy_layout(self):
+        for name, contents, reason in (
+            ('components/model.dat', b'model', 'optional runtimes'),
+            ('VSScript.dll', b'runtime', 'optional runtimes'),
+            ('vs-plugins/plugin.dll', b'plugin', 'optional runtimes'),
+            ('portable_config/local.conf', b'private overrides', 'public release defaults'),
+            ('portable_config/mpv.conf', b'scripts-append=~~/release/base/extensions.lua\n', 'repository configuration'),
+        ):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                player = root / 'MPV'
+                write_files(player, {'portable_config/mpv.conf': b'idle=yes\n',
+                                     'portable_config/local.conf': release.RELEASE_DEFAULTS})
+                write_files(player, {name: contents})
+                target = root / 'candidate.zip'
+                with self.assertRaisesRegex(ValueError, reason):
+                    release.write_player_zip(player, target)
+                self.assertFalse(target.exists())
+
+    def test_archive_requires_menu_report_for_the_full_player_and_release_rendering(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             player = root / 'MPV'
-            config = player / 'portable_config'
-            shutil.copytree(release.ROOT / 'release/base', config / 'release/base')
-            (config / 'script-opts').mkdir()
-            registry = json.loads((config / 'release/base/extensions.json').read_text(encoding='utf-8'))
-            for item in registry:
-                script = config / item['script']
-                script.parent.mkdir(exist_ok=True)
-                script.touch()
-            release.assemble_base(player)
-            main = (config / 'mpv.conf').read_text(encoding='utf-8')
-            self.assertIn('load-scripts=no\n', main)
-            self.assertTrue(main.endswith('include=~~/state/whisper.conf\ninclude=~~/state/rtx.conf\n'
-                                          'include=~~/local.conf\n'))
-            self.assertTrue((player / 'start-mpv.cmd').is_file())
-            (config / 'local.conf').write_text('# private fixture', encoding='utf-8')
-            (config / 'state/whisper.conf').write_text('# Installed', encoding='utf-8')
-            (config / 'state/whisper.conf.previous').write_text('# private state', encoding='utf-8')
-            (config / 'state/subtitle-api.json').write_text('{}', encoding='utf-8')
-            target = root / 'base.zip'
-            release.write_player_zip(player, target)
-            with zipfile.ZipFile(target) as zipped:
-                self.assertIsNone(zipped.testzip())
-                prefix = 'MPV/portable_config/'
-                self.assertEqual(zipped.read(prefix + 'state/whisper.conf'), b'# Disabled\n')
-                self.assertEqual(zipped.read(prefix + 'state/rtx.conf'), b'# Disabled\n')
-                self.assertNotIn(prefix + 'state/whisper.conf.previous', zipped.namelist())
-                self.assertNotIn(prefix + 'state/subtitle-api.json', zipped.namelist())
-                self.assertNotIn(b'private fixture', zipped.read(prefix + 'local.conf'))
-            (player / 'components').mkdir()
-            with self.assertRaisesRegex(ValueError, 'free of optional runtimes'):
-                release.write_player_zip(player, root / 'installed.zip')
+            binary = b'fixture binary'
+            write_files(player, {'mpv.exe': binary})
+            plan = sample_plan()
+            release.dump(player / 'release-info.json', plan)
+            args = argparse.Namespace(player=player, report=root / 'smoke.json',
+                                      menu_report=root / 'menu.json', output=root / 'assets')
+            release.dump(args.report, dict(passed=True, config_commit=plan['config_commit'],
+                                           mpv_commit=plan['mpv_commit'], files_sha256=release.fingerprint(player)))
+            with self.assertRaises(FileNotFoundError):
+                release.archive_release(args)
+            for field, value in [('ok', False), ('layout', 'base'), ('layout', 'isolated'),
+                                 ('renderer', 'd3d11-auto'), ('media', 'lavfi-device'),
+                                 ('player_sha256', '0' * 64), ('config_commit', 'c' * 40)]:
+                with self.subTest(field=field, value=value):
+                    release.dump(args.menu_report, {**menu_report(binary, plan['config_commit']), field: value})
+                    with self.assertRaisesRegex(ValueError, 'full release menu check'):
+                        release.archive_release(args)
+                    self.assertFalse(args.output.exists())
+
+    def test_relocation_checks_reports_using_the_original_release_format(self):
+        base_conf = b'scripts-append=~~/release/base/extensions.lua\n'
+        full_conf = b'#scripts-append=~~/release/base/extensions.lua\n'
+        binary = b'fixture binary'
+        current = menu_report(binary, sample_plan()['config_commit'])
+        original = {key: value for key, value in current.items() if key not in ('layout', 'config_commit')}
+        for revision, legacy, main, report, expected_error in (
+            (1, True, full_conf, None, None),
+            (2, True, full_conf, original, None),
+            (7, True, base_conf, dict(original, layout='base'), None),
+            (7, True, base_conf, dict(original, layout='full'), ValueError),
+            (8, False, full_conf, current, None),
+            (8, False, full_conf, dict(original, config_commit=current['config_commit']), ValueError),
+            (8, False, full_conf, dict(original, layout='full'), ValueError),
+            (8, False, full_conf, dict(current, config_commit='c' * 40), ValueError),
+            (8, False, full_conf, None, FileNotFoundError),
+            (8, False, base_conf, dict(current, layout='base'), ValueError),
+        ):
+            with self.subTest(revision=revision, report=report, main=main), tempfile.TemporaryDirectory() as temp:
+                assets = Path(temp)
+                plan = sample_plan()
+                if legacy:
+                    del plan['layout']
+                plan['build']['revision'] = revision
+                plan['tag'] = f'player-{plan["mpv_tag"]}-r{revision}'
+                release.dump(assets / 'release-plan.json', plan)
+                archive = assets / (plan['tag'] + '-windows-x64.zip')
+                with zipfile.ZipFile(archive, 'w') as zipped:
+                    zipped.writestr('MPV/release-info.json', json.dumps(plan))
+                    zipped.writestr('MPV/portable_config/mpv.conf', main)
+                    zipped.writestr('MPV/mpv.exe', binary)
+                    zipped.writestr('MPV/start-mpv.cmd', b'@echo off\n')
+                digest = release.hash_file(archive)
+                (assets / 'SHA256SUMS').write_text(f'{digest}  {archive.name}\n', encoding='utf-8')
+                if report is not None:
+                    release.dump(assets / 'menu-report.json', report)
+
+                def check_extracted_player(args):
+                    self.assertEqual((args.player / 'mpv.exe').read_bytes(), binary)
+                    release.dump(args.evidence / 'report.json', {'passed': True})
+
+                args = argparse.Namespace(assets=assets, evidence=assets / 'evidence')
+                with patch.object(release, 'check_release', side_effect=check_extracted_player) as playback:
+                    if expected_error:
+                        with self.assertRaises(expected_error):
+                            release.check_archive(args)
+                        playback.assert_not_called()
+                    else:
+                        release.check_archive(args)
+                        playback.assert_called_once()
+                        self.assertEqual(json.loads((assets / 'smoke-report.json').read_bytes())['archive_sha256'], digest)
 
     def test_published_release_is_never_clobbered_or_promoted(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -326,21 +417,37 @@ class NativeReleaseChecks(unittest.TestCase):
             player = root / 'MPV'
             player.mkdir()
             for path in runtime.iterdir():
-                if path.is_file() and (path.suffix.lower() == '.dll' or path.name in ('mpv.exe', 'mpv.com')):
+                if path.is_file() and path.name.lower() != 'vsscript.dll' and (
+                        path.suffix.lower() == '.dll' or path.name in ('mpv.exe', 'mpv.com', 'ffmpeg.exe', 'ffprobe.exe')):
                     shutil.copy2(path, player / path.name)
             for name in ('lua', 'socket', 'mime'):
                 shutil.copytree(runtime / name, player / name)
             config = player / 'portable_config'
             commit = release.run(['git', '-C', release.ROOT, 'rev-parse', 'HEAD']).strip()
             release.snapshot_config(release.ROOT, commit, config)
-            # Include the current local portability change in this development fixture.
-            shutil.copy2(release.ROOT / 'scripts/simple-mpv-webui/main.lua', config / 'scripts/simple-mpv-webui/main.lua')
+            # Exercise the public files under development, including new and removed files.
+            changed = release.run(['git', '-C', release.ROOT, 'diff', '--name-only', '--no-renames', '-z', 'HEAD'])
+            untracked = release.run(['git', '-C', release.ROOT, 'ls-files', '-o', '--exclude-standard', '-z'])
+            for name in filter(release.public_config, (changed + untracked).split('\0')):
+                source, staged = release.ROOT / name, config / name
+                if source.is_file():
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, staged)
+                else:
+                    staged.unlink(missing_ok=True)
+            for launcher in (config / 'release/start-mpv.cmd', config / 'tools/first-setup.cmd'):
+                shutil.copy2(launcher, player / launcher.name)
             plan = sample_plan()
             release.dump(player / 'release-info.json', plan)
             evidence = root / 'stage-evidence'
             release.check_release(argparse.Namespace(player=player, evidence=evidence))
+            menu_path = evidence / 'menu-report.json'
+            with menu_path.open('wb') as menu_output:
+                subprocess.run([sys.executable, str(config / 'tools/tests/test_menu_ui.py'), '--full',
+                                '--software-renderer', '--local-media'], check=True, timeout=210, stdout=menu_output)
             assets = player / 'assets'
-            release.archive_release(argparse.Namespace(player=player, report=evidence / 'report.json', output=assets))
+            release.archive_release(argparse.Namespace(player=player, report=evidence / 'report.json',
+                                                      menu_report=menu_path, output=assets))
             release.check_archive(argparse.Namespace(assets=assets, evidence=root / 'archive-evidence'))
             report = json.loads((assets / 'smoke-report.json').read_text(encoding='utf-8'))
             self.assertIs(report['passed'], True)

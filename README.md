@@ -1,53 +1,15 @@
-## MPV config
+# mpv Windows 便携配置
 
-### 项目介绍
-
-本项目是由 [lishengshang](https://github.com/lishengshang) 独立维护的 Windows [mpv](https://github.com/mpv-player/mpv) 配置与脚本集，基于 [dyphire/mpv-config](https://github.com/dyphire/mpv-config) 持续修改，保留第三方脚本、着色器的来源与许可。
-
-项目以 Windows 本地播放为基础。Base 发行配置默认提供 uosc、进度条预览和常用播放操作；需要生成字幕或增强画质时，再安装 Whisper 或 NVIDIA RTX 扩展。
-
-**配置下载**：[本仓库](https://github.com/lishengshang/mpv-config)。仓库提供配置、脚本和着色器，不包含 mpv 播放器、外部运行时及 AI 模型。
+本项目由 lishengshang 维护，基于 dyphire 的 mpv 配置，面向 Windows x64。发行包与仓库使用同一套播放菜单、快捷键、字幕和画质预设。普通播放可以直接使用，语音识别模型和 VapourSynth 等组件按需自行安装。[项目上游](https://github.com/dyphire/mpv-config)
 
 ### 第一次使用
 
-1. 从 [GitHub Releases](https://github.com/lishengshang/mpv-config/releases) 下载 `player-…-windows-x64.zip` 并解压到独立目录。
-2. Base 包双击 `MPV/start-mpv.cmd`，拖入视频或按 `o` 打开文件。右键打开菜单，按 `Alt+f` 打开 Whisper 入口。旧发行包使用 `MPV/mpv.exe`。
-3. 想添加功能时，进入右键菜单的「扩展」或双击 `MPV/first-setup.cmd`。换电脑时也可由后者检测并迁移旧版。详见 [组件安装与迁移](docs/config-checks.md#组件安装与迁移)。
+1. 在发行页下载 `player-…-windows-x64.zip`，完整解压到一个新文件夹。双击 `MPV/start-mpv.cmd`，将视频拖入窗口，右键打开菜单。[下载 Windows 发行包](https://github.com/lishengshang/mpv-config/releases)
+2. 已有外部 SRT 可直接翻译。没有字幕时，可按需安装本地识别模型生成原文。日常键位、画质增强、旧版迁移和排错见 [Windows 使用指南](docs/windows-guide.md)。
 
-从源码部署进阶配置时，将仓库内容放入支持 `gpu-next` / D3D11 的 Windows x64 mpv 同级 `portable_config/`，直接运行 `mpv.exe`。本机路径、个人选项和密钥写入 `local.conf`，示例见 [local.conf.example](local.conf.example)。
+从源码部署时，准备支持 `gpu-next` 和 D3D11 的 Windows x64 mpv，把本仓库放在 `mpv.exe` 同级的 `portable_config/` 下，保留播放器构建随附的 DLL。机器路径和私人选项放入 `local.conf`。[mpv 官方下载](https://mpv.io/installation/) · [个人配置示例](local.conf.example)
 
-### 按需求选择
-
-| 你的需求或环境 | 怎么用 | 继续阅读 |
-| --- | --- | --- |
-| 看视频、切换音轨或加载已有字幕 | 从右键菜单进入对应选项 | [Base 快捷键](release/base/input.conf) |
-| NVIDIA RTX，想超分、补帧或降噪 | 安装 RTX 扩展，重开后从扩展菜单进入画质增强 | [GPU 快速上手](docs/gpu-setup.md) |
-| 视频没有字幕，想本地生成 | 安装 Whisper 后按 `Alt+f`。首次可选 CPU 或 NVIDIA CUDA | [AI 字幕](docs/ai-subtitles.md) |
-| 换电脑、移动播放器或补装组件 | Base 用 `first-setup.cmd` 检测旧版和选择扩展 | [组件安装与迁移](docs/config-checks.md#组件安装与迁移) |
-| 想调整或检查配置 | 修改后运行 `tools/check-config.cmd` 查看有问题的文件和行号 | [工具目录](docs/config-checks.md#工具目录) |
-
-`tools/` 顶层保留 Windows 操作入口，普通用户按需使用即可；子目录包含播放器会调用的辅助程序，请随配置一起保留。配置检查需要 Python 3.10+，优先使用 mpv 同级的便携 Python；检查通过不代表 GPU 或字幕已在你的电脑上验收。
-
-### mpv 客户端
-
-- Windows 构建入口见 [mpv 官方安装页](https://mpv.io/installation/)，其中列有 [shinchiro Windows 构建](https://github.com/shinchiro/mpv-winbuild-cmake/releases)。
-- 使用支持 `gpu-next` / D3D11 的 64 位 mpv，并保留所选发行包附带的 DLL 和其他运行文件；本仓库不能替代完整播放器发行包。
-- 可选 VS 运行时、插件、模型及新电脑自检见 [GPU 快速上手](docs/gpu-setup.md)。其他前端及硬件组合需单独验证。
-
-### 脚本着色器说明
-
-以下菜单和键位适用于源码进阶配置。Base 用户可从右键菜单的「扩展」进入 Whisper 或 RTX。
-
-- **菜单与键位**：右键打开 uosc 主菜单，与底部菜单按钮共用入口；完整键位与菜单项见 [input.conf](input.conf)。
-- **GPU 增强**：菜单“画质增强 → 画面增强”（按需求分组，模型名在后一层）；安装、对比与恢复、限制见 [GPU 快速上手](docs/gpu-setup.md)，VS 预设及模型对应见 [vs/README.md](vs/README.md)。
-- **AI 字幕**：`Alt+f` 或菜单“字幕 → 下载／生成”，默认 Whisper，可选 Qwen；管理、重新生成、缓存与导出见 [AI 字幕](docs/ai-subtitles.md)。
-- **HDR 与蓝光 ISO**：`toggleHDR` 按视频类型自动切换 Windows HDR 显示模式并在播放结束后恢复，需 [HDRTray](https://github.com/res2k/HDRTray/releases) 的 `HDRCmd.exe`，路径写在 `local.conf`（模板见 [local.conf.example](local.conf.example)），未配置则不接管；`auto_bluray` 把拖入或命令行传入的 `.iso` 改走 `bd://` 播放，只认扩展名、不处理 BDMV 文件夹，非蓝光 ISO 会打开失败。
-- **维护与诊断**：菜单“工具与高级 → 维护”，提供脚本与着色器更新预览、组件诊断和播放采样；操作与结果解释见 [配置检查](docs/config-checks.md)。
-- **组件安装与迁移**：双击 `tools/components.cmd` 检查、从固定清单安装 VS/Whisper/Qwen，或修复搬家后的路径；[用法与限制](docs/config-checks.md#组件安装与迁移)。
-
-全局选项见 [mpv.conf](mpv.conf)，配置组见 [profiles.conf](profiles.conf)，脚本参数位于 [script-opts/](script-opts/)，着色器位于 [shaders/](shaders/)。旧配置收录在仓库的[历史归档](https://github.com/lishengshang/mpv-config/tree/dev/archive)中。
-
-仓库每周检查上游配置更新，再由维护者审查合并。手动同步见[上游定期检查](docs/config-checks.md#上游定期检查)。
+常用配置入口有[菜单与快捷键](input.conf)、[全局选项](mpv.conf)、[配置组](profiles.conf)和 [VS 预设与模型](vs/README.md)。仓库维护与诊断见[配置检查](docs/config-checks.md)。
 
 ### 预览
 

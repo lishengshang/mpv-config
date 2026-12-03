@@ -400,9 +400,16 @@ def install_payload(root, item, manifest, payload, run_probe=True):
 
 
 def component_launcher(root, write=False):
-    base = inside(root, 'start-mpv.cmd')
-    if base.is_file():
-        return base
+    launcher = inside(root, 'start-mpv.cmd')
+    if launcher.is_file():
+        return launcher
+    template = inside(root, 'portable_config/release/start-mpv.cmd')
+    if template.is_file():
+        if write:
+            with launcher.open('xb') as output:
+                output.write(template.read_bytes())
+        return launcher
+    # Older portable configurations shipped without a shared launcher.
     path = inside(root, 'mpv-components.cmd')
     content = (b'@echo off\nsetlocal\n'
                b'set "VSSCRIPT_PATH=%~dp0VSScript.dll"\n'
@@ -429,8 +436,7 @@ def configure(root, receipts):
         if item['id'] == 'media':
             values['sub_fastwhisper-ffmpeg_path'] = directory / 'ffmpeg.exe'
         elif item['id'] == 'vs':
-            if not (root / 'start-mpv.cmd').is_file():
-                values['gpu-effects-runtime_path'] = root
+            values['gpu-effects-runtime_path'] = '~~/..'
         elif item['id'] == 'whisper':
             values['sub_fastwhisper-fast_whisper_path'] = directory / 'faster-whisper-xxl.exe'
             values['sub_fastwhisper-whisper_model_dir'] = directory / '_models'
@@ -442,6 +448,9 @@ def configure(root, receipts):
         return
     local = inside(root, 'portable_config/local.conf')
     text = local.read_text(encoding='utf-8-sig') if local.is_file() else ''
+    first_profile = re.search(r'^[ \t]*\[', text, re.M)
+    boundary = first_profile.start() if first_profile else len(text)
+    defaults, profiles = text[:boundary], text[boundary:]
     registration = inside(root, 'portable_config/state/ai-runtime.json')
     protected = set()
     if registration.is_file():
@@ -452,11 +461,18 @@ def configure(root, receipts):
     for key, value in values.items():
         if key in protected:
             continue
-        pattern = r'^\s*script-opts-append=' + re.escape(key) + r'=.*$'
+        pattern = r'^[ \t]*script-opts-append[ \t]*=[ \t]*' + re.escape(key) + r'=.*$'
         line = 'script-opts-append=' + key + '=' + Path(value).as_posix()
-        text = re.sub(pattern, lambda _: line, text, flags=re.M) if re.search(pattern, text, re.M) else text.rstrip() + '\n' + line + '\n'
+        if re.search(pattern, defaults, re.M):
+            defaults = re.sub(pattern, lambda _: line, defaults, flags=re.M)
+        else:
+            if defaults and not defaults.endswith('\n'):
+                defaults += '\n'
+            defaults += line + '\n'
+    if defaults + profiles == text:
+        return
     if local.is_file():
         backup = inside(root, 'portable_config/state/components/local.conf.before-' + uuid.uuid4().hex)
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(local, backup)
-    atomic_text(local, text)
+    atomic_text(local, defaults + profiles)
